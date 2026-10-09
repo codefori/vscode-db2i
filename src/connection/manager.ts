@@ -168,16 +168,6 @@ export class SQLJobManager {
     return this.jobs[jobExists];
   }
 
-  private resetCurrentSchema(query: string, job: ExtendedSQLJob) {
-    if (query.toUpperCase().startsWith(`SET`)) {
-      const newSchema = query.split(` `)[2];
-      if (newSchema) {
-        job.resetCurrentSchemaCache();
-      }
-    }
-    return query;
-  }
-
   async runSQL<T>(query: string, opts?: QueryOptions, rowsToFetch = 2147483647): Promise<T[]> {
     return (await this.runSQLVerbose<T>(query, opts, rowsToFetch)).data;
   }
@@ -190,7 +180,6 @@ export class SQLJobManager {
     const results = await statement.execute(rowsToFetch);
     statement.close();
 
-    this.resetCurrentSchema(query, await this.getSelectedJob());
     return results;
   }
 
@@ -217,7 +206,6 @@ export class SQLJobManager {
 
   async getPagingStatement<T>(query: string, opts?: QueryOptions): Promise<Query<T>> {
     const selected = await this.getSelectedJob()
-    this.resetCurrentSchema(query, selected);
     return selected.query<T>(query, opts);
   }
 
