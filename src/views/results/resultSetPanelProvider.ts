@@ -740,7 +740,9 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
           let query: Query<any> | CLCommandResult | undefined = this.currentQuery;
           if (query === undefined) {
             if (options.isCL) {
+              setCancelButtonVisibility(true);
               query = await JobManager.runCL(session.baseSelect);
+              setCancelButtonVisibility(false);
               appendDataTableRows(post, dtOptions as any, query.data, {
                 isDone: true,
                 queryId: query.id,
