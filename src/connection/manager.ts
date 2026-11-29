@@ -44,7 +44,7 @@ export class SQLJobManager {
       }
 
       if (!options.libraries) {
-        const libraries = new Set<string>(...config.libraryList);
+        const libraries = new Set<string>(config.libraryList);
         if (config.currentLibrary) {
           libraries.delete(config.currentLibrary);
           options.libraries = [config.currentLibrary, ...libraries];
