@@ -5,8 +5,8 @@ import { SelfValue } from "../views/jobManager/selfCodes/nodes";
 import { JobLogEntry } from "./types";
 
 export type ExtendedSQLJob = SQLJob & {
-  selfState: SelfValue;
-  currentSchemaStore?: string;
+  selfState: SelfValue
+  currentSchemaStore?: string
   resetCurrentSchemaCache(): void
   getSelfCode(): SelfValue
   getCurrentSchema(): Promise<string>
@@ -56,5 +56,6 @@ export function extendSQLJob(job: SQLJob) {
     const [row] = await connection.runSQL(`select V_SQL_STMT_STATUS as STATUS from table(qsys2.get_job_info('${wrappedJob.id}'))`) as { STATUS: string | null }[];
     return !(row && row.STATUS === `ACTIVE`);
   }
+
   return wrappedJob;
 }
