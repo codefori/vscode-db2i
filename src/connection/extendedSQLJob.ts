@@ -76,5 +76,6 @@ export function extendSQLJob(job: SQLJob) {
     const [row] = await connection.runSQL(`select V_SQL_STMT_STATUS as STATUS from table(qsys2.get_job_info('${wrappedJob.id}'))`) as { STATUS: string | null }[];
     return !(row && row.STATUS === `ACTIVE`);
   }
+
   return wrappedJob;
 }

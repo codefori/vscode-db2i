@@ -1,10 +1,11 @@
-import { CancellationToken, WebviewPanel, WebviewView, WebviewViewProvider, WebviewViewResolveContext, commands, env, window } from "vscode";
+import { CancellationToken, ProgressLocation, WebviewPanel, WebviewView, WebviewViewProvider, WebviewViewResolveContext, commands, env, window } from "vscode";
 
-import { ColumnMetaData, QueryResult } from "@ibm/mapepire-js";
+import { CLMessage, ColumnMetaData, QueryResult, SqlCLCommandResult } from "@ibm/mapepire-js";
 import { Query } from "@ibm/mapepire-js/dist/src/query";
-import { openResultSetPanel, setCancelButtonVisibility } from ".";
+import { openResultSetPanel, setCancelButtonVisibility, updatePanelEditMode } from ".";
 import { JobManager } from "../../config";
 import Configuration from "../../configuration";
+import { isGeneratedColumn } from "../../database/crud";
 import Statement from "../../database/statement";
 import Table from "../../database/table";
 import Document from "../../language/sql/document";
@@ -16,12 +17,15 @@ import {
   DataTableHandlers,
   DataTableOptions,
   DataTableRowAction,
+  DataTableRowActionContext,
   UpdatableInfo,
   appendDataTableRows,
   handleDataTableMessage,
   postDataTableCellResponse,
+  postDataTableInsertResponse,
   registerDataTable,
   renderDataTable,
+  requestDataTableAddRow,
   requestDataTableOpenInEditor,
   resetDataTableRows,
   setDataTableLoading,
@@ -30,8 +34,12 @@ import {
   updateDataTableRows,
 } from "../html/dataTable";
 import { updateStatusBar } from "../jobManager/statusBar";
+import { resultColumnDetails } from "./columnDetails";
 import { statementDone } from "./editorUi";
+import { EXPORT_FORMATS, ExportFormat, ExportTable, openResultsAs } from "./export";
 import * as html from "./html";
+import { describeParameters, inlineParameters } from "./parameterInfo";
+import { RESULT_ROW_ACTIONS, buildDeleteStatement } from "./rowChanges";
 
 export type SqlParameter = string | number;
 
@@ -39,13 +47,20 @@ export interface ScrollerOptions {
   uiId?: string;
   basicSelect: string;
   parameters?: SqlParameter[];
+  /** Marker names, undefined for `?` */
+  parameterNames?: (string | undefined)[];
   isCL?: boolean;
   queryId?: string;
   withCancel?: boolean;
   ref?: ObjectRef;
+  /** Table of a SELECT run without `update:`, so it can be re-run as updatable */
+  editableRef?: ObjectRef;
   title?: string;
   listing?: ResultSetListing<any>;
 }
+
+/** `updatable`: rows can be edited, added and deleted. `available`: the statement can be re-run as updatable. */
+export type ResultEditMode = `updatable` | `available`;
 
 /** A result set shown with its own columns and row actions (MTIs, advised indexes, …). Its rows are objects keyed by column name. */
 export interface ResultSetListing<T> {
@@ -70,6 +85,11 @@ export interface DataTableExtras<T> {
 
 export type ResultSetHost = `view` | `panel`;
 
+type Request = {
+  query?: Query<any>,
+  clExec?: SqlCLCommandResult
+};
+
 /** State of the shown result set, carried as is when it moves into an editor tab */
 interface ResultSetSession {
   options: ScrollerOptions;
@@ -93,6 +113,23 @@ interface DataTableSession {
   handlers: DataTableHandlers<any>;
   extras: DataTableExtras<any>;
 }
+const CL_COLUMNS: DataTableColumn<CLMessage>[] = ["Id", "Severity", "Type", "Text", "Help", "Timestamp"]
+  .map((name, i) => ({
+    id: name,
+    title: name,
+    value: (row) => {
+      switch (i) {
+        case 1: return row.severity;
+        case 2: return row.type;
+        case 3: return row.text;
+        case 4: return row.help;
+        case 5: return new Date(row.time).toLocaleString();
+        default: return row.id;
+      }
+    },
+    headerDetails: [],
+    sortable: false
+  }));
 
 /** SQL column heading display mode, from the `resultsets.columnHeadings` setting */
 function resultColumnTitle(column: any, columnHeadings: string): string {
@@ -101,29 +138,6 @@ function resultColumnTitle(column: any, columnHeadings: string): string {
     case `Both`: return column.name === column.label ? column.name : `${column.name}\n${column.label}`;
     default: return column.label;
   }
-}
-
-function resultColumnTooltip(column: any, columnHeadings: string): string {
-  let title: string;
-  switch (column.type) {
-    case `CHAR`: case `VARCHAR`: case `CLOB`: case `BINARY`: case `VARBINARY`: case `BLOB`:
-    case `GRAPHIC`: case `VARGRAPHIC`: case `DBCLOB`: case `NCHAR`: case `NVARCHAR`: case `NCLOB`:
-    case `FLOAT`: case `DECFLOAT`: case `DATALINK`:
-      title = `${column.type}(${column.precision})`;
-      break;
-    case `DECIMAL`: case `NUMERIC`:
-      title = `${column.type}(${column.precision}, ${column.scale})`;
-      break;
-    default:
-      title = column.type;
-  }
-  title += `\n`;
-  switch (columnHeadings) {
-    case `Name`: title += column.label; break;
-    case `Both`: break;
-    default: title += column.name;
-  }
-  return title;
 }
 
 /** Types Db2 does not allow in an ORDER BY (SQL0134 / SQL20353) */
@@ -137,7 +151,7 @@ function buildResultColumns(columnMetaData: any[], columnHeadings: string): Data
     id: column.name,
     title: resultColumnTitle(column, columnHeadings),
     value: (row: any[]) => row[i],
-    headerTooltip: resultColumnTooltip(column, columnHeadings),
+    headerDetails: resultColumnDetails(column),
     sortable: !UNSORTABLE_TYPES.has(String(column.type).toUpperCase()),
   }));
 }
@@ -224,7 +238,7 @@ function describeModification(session: ResultSetSession, sql: string): string | 
 export class ResultSetPanelProvider implements WebviewViewProvider {
   _view: WebviewView | WebviewPanel | undefined;
   loadingState: boolean = false;
-  currentQuery: Query<any> | undefined;
+  currentRequest?: Request;
   lastScrollerOptions: ScrollerOptions | undefined;
   /** Routes the webview's messages while it shows a data table instead of the idle placeholder */
   private messageRouter: ((message: any) => Promise<boolean> | void) | undefined;
@@ -233,18 +247,22 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
   private tableSession: DataTableSession | undefined;
   private fetchingEpoch: number | undefined;
   /** Bumped on every restart so a superseded in-flight fetch can drop its stale result */
-  private queryEpoch = 0;
+  private requestEpoch = 0;
+  /** Resolved when a fetch ends or the shown result changes */
+  private fetchWaiters: (() => void)[] = [];
+  /** Shows the add-row or make-updatable toolbar action */
+  editMode: ResultEditMode | undefined;
 
   constructor(readonly host: ResultSetHost = `view`) { }
 
-  endQuery() {
-    if (this.currentQuery) {
-      const hostJob = this.currentQuery.getHostJob();
+  endRequest() {
+    if (this.currentRequest?.query) {
+      const hostJob = this.currentRequest.query.getHostJob();
       if (hostJob && hostJob.getStatus() === "busy") {
         // We are assuming the job is the same here.
         commands.executeCommand(`vscode-db2i.statement.cancel`, hostJob.id);
       }
-      this.currentQuery.close();
+      this.currentRequest.query.close();
     }
   }
 
@@ -261,10 +279,14 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
       return;
     }
 
+    this.requestFetch(allRows === true);
+  }
+
+  private requestFetch(allRows: boolean) {
     this._view?.webview.postMessage({
       command: `requestFetch`,
-      allRows: allRows === true,
-      queryId: this.currentQuery?.getId(),
+      allRows,
+      queryId: this.currentRequest?.query?.getId()
     });
   }
 
@@ -277,9 +299,9 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
       }
     } else if (this.lastScrollerOptions) {
       // Close the current query if it exists
-      if (this.currentQuery) {
-        await this.currentQuery.close();
-        this.currentQuery = undefined;
+      if (this.currentRequest) {
+        await this.currentRequest.query?.close();
+        this.currentRequest = undefined;
       }
       // Re-run the query with the same options
       await this.setScrolling(this.lastScrollerOptions);
@@ -291,12 +313,130 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
   async copySql() {
     const session = this.session;
     const current = session && (session.sort || session.search) ? buildQueryText(session, true).sql : undefined;
-    const sql = this.tableSession ? this.tableSession.extras.sql : current ?? this.lastScrollerOptions?.basicSelect;
+    const statement = current ?? this.lastScrollerOptions?.basicSelect;
+    const sql = this.tableSession
+      ? this.tableSession.extras.sql
+      : statement && inlineParameters(statement, session?.options.parameters ?? this.lastScrollerOptions?.parameters);
     if (sql) {
       await env.clipboard.writeText(sql);
       window.setStatusBarMessage(`SQL statement copied to clipboard`, 3000);
     } else {
       window.showInformationMessage(`There is no SQL statement to copy.`);
+    }
+  }
+
+  async exportResults(format: ExportFormat) {
+    const table = await this.getRowsToExport(format);
+    if (table) {
+      await openResultsAs(format, table);
+    }
+  }
+
+  private async getRowsToExport(format: ExportFormat): Promise<ExportTable | undefined> {
+    const session = this.session;
+    const tableSession = this.tableSession;
+    const dtOptions = session?.dtOptions ?? tableSession?.options;
+
+    if (!dtOptions || dtOptions.columns.length === 0) {
+      window.showInformationMessage(`There are no results to open.`);
+      return;
+    }
+
+    if (session && !session.isDone) {
+      const loaded = dtOptions.rows.length;
+      const choice = await window.showQuickPick([
+        { label: `All rows`, detail: `Retrieves the remaining rows first`, allRows: true },
+        { label: `Loaded rows only`, detail: `${loaded} row${loaded === 1 ? `` : `s`}`, allRows: false },
+      ], { title: `Export as ${EXPORT_FORMATS[format].label}`, prompt: `Not all rows have been retrieved yet. Which rows would you like to export?` });
+
+      if (!choice || (choice.allRows && !await this.retrieveAllRows(session))) return;
+    }
+
+    if (this.session !== session || this.tableSession !== tableSession) return;
+
+    if (dtOptions.rows.length === 0) {
+      window.showInformationMessage(`There are no rows to open.`);
+      return;
+    }
+
+    const columns = dtOptions.columns;
+    const metaData: any[] = session?.columnMetaData ?? [];
+    const columnMeta = columns.map((column, i) => metaData[i]?.name === column.id ? metaData[i] : metaData.find(meta => meta.name === column.id));
+    return {
+      columns: columns.map(column => column.id),
+      types: columnMeta.map(meta => meta?.type),
+      labels: columnMeta.map(meta => meta?.label),
+      rows: dtOptions.rows.map(row => columns.map(column => column.value(row))),
+    };
+  }
+
+  /** Retrieves the rest of the rows through the table, so it shows them too. False when cancelled or the result changed. */
+  private retrieveAllRows(session: ResultSetSession): Thenable<boolean> {
+    return window.withProgress({ location: ProgressLocation.Notification, title: `Retrieving all rows...`, cancellable: true }, async (_progress, token) => {
+      const cancellation = token.onCancellationRequested(() => this.settleFetchWaiters());
+      try {
+        while (this.session === session && !session.isDone && !token.isCancellationRequested) {
+          const fetched = new Promise<void>(resolve => this.fetchWaiters.push(resolve));
+          // Ignored by the table while it is fetching, so ask again once that fetch ends
+          this.requestFetch(true);
+          await fetched;
+        }
+        return this.session === session && session.isDone;
+      } finally {
+        cancellation.dispose();
+      }
+    });
+  }
+
+  private settleFetchWaiters() {
+    const waiters = this.fetchWaiters;
+    this.fetchWaiters = [];
+    waiters.forEach(resolve => resolve());
+  }
+
+  addRow() {
+    if (this.session?.updatable) {
+      requestDataTableAddRow(msg => this._view?.webview.postMessage(msg));
+    } else {
+      window.showInformationMessage(`Rows can only be added to an updatable result set.`);
+    }
+  }
+
+  /** Re-runs the statement as if it had the `update:` prefix */
+  async makeUpdatable() {
+    const options = this.session?.options;
+    if (!options?.editableRef || this.session?.updatable) {
+      window.showInformationMessage(`This result set cannot be made updatable.`);
+      return;
+    }
+    await this.rerun({ ...options, ref: options.editableRef });
+  }
+
+  /** Re-runs the statement without the `update:` prefix */
+  async exitEditMode() {
+    const options = this.session?.options;
+    if (!options || !this.session?.updatable) {
+      window.showInformationMessage(`This result set is not in edit mode.`);
+      return;
+    }
+    await this.rerun({ ...options, ref: undefined });
+  }
+
+  private async rerun(options: ScrollerOptions) {
+    if (this.currentRequest) {
+      await this.currentRequest.query?.close();
+      this.currentRequest = undefined;
+    }
+    await this.setScrolling(options);
+  }
+
+  private setEditMode(mode: ResultEditMode | undefined) {
+    if (this.editMode === mode) return;
+    this.editMode = mode;
+    if (this.host === `view`) {
+      commands.executeCommand(`setContext`, `vscode-db2i:resultSetEditMode`, mode);
+    } else {
+      updatePanelEditMode(this);
     }
   }
 
@@ -316,7 +456,7 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
     this._view.onDidDispose(() => {
       this._view = undefined;
       this.setRouter(undefined);
-      this.endQuery();
+      this.endRequest();
     });
 
     webviewView.webview.options = {
@@ -384,7 +524,7 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
 
   async setScrolling(options: ScrollerOptions) {
     this.setRouter(undefined);
-    this.queryEpoch++;
+    this.requestEpoch++;
 
     this.loadingState = false;
     await this.focus();
@@ -423,14 +563,22 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
             if (tableInfo.length > 0) {
               let currentColumns: BasicColumn[] | undefined;
 
+              // Rows are identified by the primary or unique key (like the generated CRUD statements), else by the identity column, else by RRN
+              const isSessionTable = [`SESSION`, `QTEMP`].includes(goodSchema);
+              const keyColumns = !isSessionTable && Configuration.get<boolean>(`schemaBrowser.crudUseKeyColumns`) !== false
+                ? await Table.getKeyColumns(goodSchema, goodName)
+                : [];
+              const usableKey = keyColumns.length > 0 && keyColumns.every(name => tableInfo.some(column => column.COLUMN_NAME === name && !uneditableTypes.includes(column.DATA_TYPE)));
+
               currentColumns = tableInfo
                 .filter((column) => !uneditableTypes.includes(column.DATA_TYPE))
                 .map((column) => ({
                   name: column.COLUMN_NAME,
                   jsType: column.NUMERIC_PRECISION ? `number` : `asString`,
-                  useInWhere: column.IS_IDENTITY === `YES`,
+                  useInWhere: usableKey ? keyColumns.includes(column.COLUMN_NAME) : column.IS_IDENTITY === `YES`,
                   isNullable: column.IS_NULLABLE === `Y`,
-                  maxInputLength: column.CHARACTER_MAXIMUM_LENGTH
+                  maxInputLength: column.CHARACTER_MAXIMUM_LENGTH,
+                  insertable: !isGeneratedColumn(column),
                 }));
 
               if (!currentColumns.some(c => c.useInWhere)) {
@@ -462,7 +610,7 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
                 }
 
                 basicSelect = `select rrn(${cName}) as RRN, ${possibleColumnList} from ${schema}.${options.ref.object.name} as ${cName} ${fromWhereClause || ``}`;
-                currentColumns = [{ name: `RRN`, jsType: `number`, isNullable: false, useInWhere: true }, ...currentColumns];
+                currentColumns = [{ name: `RRN`, jsType: `number`, isNullable: false, useInWhere: true, insertable: false }, ...currentColumns];
               }
 
               updatable = {
@@ -490,17 +638,23 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
   }
 
   /** Shows a result set moved from another provider, continuing its open query without re-running it */
-  adoptResultSet(session: ResultSetSession, query: Query<any> | undefined) {
+  adoptResultSet(session: ResultSetSession, request?: Request) {
     this.lastScrollerOptions = { ...session.options };
     this.loadingState = false;
-    this.startSession(session, query);
+    this.startSession(session, request);
   }
 
-  private startSession(from: ResultSetSession, carriedQuery?: Query<any>) {
-    const carried = carriedQuery !== undefined;
+  private startSession(from: ResultSetSession, carriedRequest?: Request) {
+    const carried = carriedRequest !== undefined;
     const carriedRows = carried ? from.dtOptions.rows : [];
     const inEditor = this.host === `panel`;
     const listing = from.options.listing;
+    const updatable = from.updatable;
+    const columnNames = () => (session.columnMetaData ?? []).map((column: any) => column.name);
+
+    const rowActions: DataTableRowAction<any[]>[] | undefined = listing
+      ? listing.actions
+      : updatable && [{ id: RESULT_ROW_ACTIONS.delete, destructive: true, when: row => buildDeleteStatement(updatable, columnNames(), row) !== undefined }];
 
     const session: ResultSetSession = {
       ...from,
@@ -508,13 +662,14 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
         title: listing?.heading ?? from.options.basicSelect.replace(/\s+/g, ` `).trim(),
         columns: carried ? from.dtOptions.columns : [],
         rows: [],
-        actions: listing?.actions,
+        actions: rowActions,
         search: from.serverQuery,
         searchPlaceholder: listing?.searchPlaceholder,
         initialQuery: from.search,
         emptyMessage: listing?.emptyMessage ?? `No rows match the search.`,
         noRowsMessage: listing?.noRowsMessage,
         sort: from.sort,
+        info: describeParameters(from.options.parameters ?? [], from.options.parameterNames),
         streaming: true,
         awaitingRows: carried,
         serverQuery: from.serverQuery,
@@ -522,73 +677,120 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
         updatable: from.updatable,
         resizable: true,
         collapsedInitialWidth: Configuration.get<boolean>(`collapsedResultSet`) ? `200px` : undefined,
-        loadingText: listing?.loadingText ?? (from.options.isCL ? `Running CL command...` : `Running statement...`),
+        loadingText: listing?.loadingText ?? (from.options.isCL ? `Running CL command ${from.baseSelect}...` : `Running statement...`),
       },
     };
     const dtOptions = session.dtOptions;
     const options = session.options;
 
-    this.currentQuery = carriedQuery;
-    if (carried) this.queryEpoch++;
+    this.currentRequest = carriedRequest;
+    if (carried) this.requestEpoch++;
 
     const post = (msg: any) => this._view?.webview.postMessage(msg);
     let columnsSent = dtOptions.columns.length > 0;
 
     /** Restart the stream from page 1 with the current sort/search state applied */
     const restartQuery = () => {
-      this.queryEpoch++;
-      this.currentQuery?.close();
-      this.currentQuery = undefined;
+      this.requestEpoch++;
+      this.currentRequest?.query?.close();
+      this.currentRequest = undefined;
       session.isDone = false;
       resetDataTableRows(post, dtOptions);
       post({ command: `requestFetch`, allRows: false });
     };
 
+    const addToHistory = (statement: string, bindings: SqlParameter[]) => {
+      const substatement = bindings.length
+        ? `bind: ${bindings.map(binding => typeof binding === 'string' ? `'${binding}'` : String(binding)).join(', ')}`
+        : undefined;
+      commands.executeCommand(`vscode-db2i.queryHistory.prepend`, statement, substatement);
+    };
+
+    const deleteRow = async (row: any[], table: DataTableRowActionContext) => {
+      const sql = updatable ? buildDeleteStatement(updatable, columnNames(), row) : undefined;
+      if (!updatable || !sql) return;
+
+      const choice = await window.showWarningMessage(
+        `Delete this row from ${updatable.table}?`,
+        { modal: true, detail: inlineParameters(sql.statement, sql.bindings) },
+        `Delete`,
+      );
+      // The result may have been re-run while asking
+      if (choice !== `Delete` || this.session !== session || !dtOptions.rows.includes(row)) return;
+
+      try {
+        await JobManager.runSQL(sql.statement, { parameters: sql.bindings });
+        addToHistory(sql.statement, sql.bindings);
+        table.removeRow();
+      } catch (e: any) {
+        window.showWarningMessage(e.message);
+      }
+    };
+
     const handlers: DataTableHandlers<any[]> = {
       onFetchMore: async ({ allRows, queryId }) => {
-        const myEpoch = this.queryEpoch;
+        const myEpoch = this.requestEpoch;
 
-        if (this.currentQuery) {
+        if (this.currentRequest) {
           // If we get a request for a new query, then we need to close the old one
-          if (this.currentQuery.getId() === undefined || this.currentQuery.getId() !== queryId) {
+          if (this.currentRequest && this.currentRequest.query?.getId() === undefined || this.currentRequest.query?.getId() !== queryId) {
             // This is a new query, so we need to clean up the old one
-            await this.currentQuery.close();
-            this.currentQuery = undefined;
+            await this.currentRequest.query?.close();
+            this.currentRequest = undefined;
           }
         }
 
         this.fetchingEpoch = myEpoch;
         try {
-          let query = this.currentQuery;
-          if (query === undefined) {
-            const { sql, params } = buildQueryText(session);
-            const prepared = await JobManager.getPagingStatement(sql, { parameters: params, isClCommand: options.isCL, isTerseResults: !listing });
-            // Superseded by a restart while preparing
-            if (myEpoch !== this.queryEpoch) {
-              prepared.close();
+          let request: Request | undefined = this.currentRequest;
+          if (request === undefined) {
+            if (options.isCL) {
+              setCancelButtonVisibility(true);
+              const clExec = await JobManager.runCL(session.baseSelect)
+              this.currentRequest = request = { clExec };
+              setCancelButtonVisibility(false);
+              appendDataTableRows(post, dtOptions as any, clExec.data, {
+                isDone: true,
+                queryId: clExec.id,
+                columns: CL_COLUMNS,
+                executionTimeMs: clExec.execution_time,
+                jobId: session.jobId,
+                updateCount: 0,
+                isCL: true
+              });
+              session.isDone = true;
               return;
             }
-            query = this.currentQuery = prepared;
-            if (session.serverQuery) {
-              setDataTableQueryModification(post, describeModification(session, sql));
+            else {
+              const { sql, params } = buildQueryText(session);
+              const query = await JobManager.getPagingStatement(sql, { parameters: params, isTerseResults: !listing });
+              // Superseded by a restart while preparing
+              if (myEpoch !== this.requestEpoch) {
+                query.close();
+                return;
+              }
+              request = this.currentRequest = { query };
+              if (session.serverQuery) {
+                setDataTableQueryModification(post, describeModification(session, sql));
+              }
             }
           }
 
-          if (query.getState() !== "RUN_DONE") {
+          if (request.query && request.query?.getState() !== "RUN_DONE") {
             setCancelButtonVisibility(true);
             let queryResults: QueryResult<any> | undefined = undefined;
             let executionTime: number | undefined;
 
             let rowsToFetch = Configuration.get<number>('resultsets.rowsToFetch') || 100;
-            if (query.getState() == "RUN_MORE_DATA_AVAILABLE") {
+            if (request.query.getState() == "RUN_MORE_DATA_AVAILABLE") {
               // 2147483647 is NOT arbitrary. On the server side, this is processed as a Java
               // int. This is the largest number available without overflow (Integer.MAX_VALUE)
               rowsToFetch = allRows === true ? 2147483647 : rowsToFetch;
-              queryResults = await query.fetchMore(rowsToFetch);
+              queryResults = await request.query.fetchMore(rowsToFetch);
             }
             else {
               const startTime = performance.now();
-              queryResults = await query.execute(rowsToFetch);
+              queryResults = await request.query.execute(rowsToFetch);
               executionTime = performance.now() - startTime;
               session.executionTimeMs = executionTime;
 
@@ -598,9 +800,9 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
             }
 
             // A restart may have superseded this fetch while it was in flight — drop it.
-            if (myEpoch !== this.queryEpoch) return;
+            if (myEpoch !== this.requestEpoch) return;
 
-            const jobId = query.getHostJob().id;
+            const jobId = request.query.getHostJob().id;
 
             let columns: DataTableColumn<any[]>[] | undefined;
             // Statements without a result set have no columns
@@ -615,7 +817,7 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
 
             appendDataTableRows(post, dtOptions, queryResults.data ?? [], {
               isDone: queryResults.is_done,
-              queryId: query.getId(),
+              queryId: request.query.getId(),
               columns,
               executionTimeMs: executionTime,
               jobId,
@@ -626,30 +828,43 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
           }
 
         } catch (e: any) {
-          if (myEpoch === this.queryEpoch) this.setError(e.message);
+          if (myEpoch === this.requestEpoch) this.setError(e.message);
         } finally {
           if (this.fetchingEpoch === myEpoch) this.fetchingEpoch = undefined;
           // Also on a superseded fetch's early return, unless a newer fetch now owns the button
           if (this.fetchingEpoch === undefined) setCancelButtonVisibility(false);
           updateStatusBar();
+          this.settleFetchWaiters();
         }
       },
 
       onCellUpdate: async ({ id, statement, bindings }) => {
         try {
           await JobManager.runSQL(statement, { parameters: bindings });
-          const substatement = bindings.length
-            ? `bind: ${bindings.map(binding => typeof binding === 'string' ? `'${binding}'` : String(binding)).join(', ')}`
-            : undefined;
-          commands.executeCommand(`vscode-db2i.queryHistory.prepend`, statement, substatement);
+          addToHistory(statement, bindings);
           postDataTableCellResponse(post, id, true);
+          // Re-run, so the rows show what the database stored (triggers, row change timestamps, conversions)
+          if (this.session === session) restartQuery();
         } catch (e: any) {
           postDataTableCellResponse(post, id, false);
           window.showWarningMessage(e.message);
         }
       },
 
-      onCancel: () => { this.endQuery(); },
+      onRowInsert: async ({ id, statement, bindings }) => {
+        try {
+          await JobManager.runSQL(statement, { parameters: bindings });
+          addToHistory(statement, bindings);
+          postDataTableInsertResponse(post, id, true);
+          // Re-run, so the row shows what the database filled in (RRN, defaults, identity)
+          if (this.session === session) restartQuery();
+        } catch (e: any) {
+          postDataTableInsertResponse(post, id, false);
+          window.showWarningMessage(e.message);
+        }
+      },
+
+      onCancel: () => { this.endRequest(); },
 
       onSortChange: async (sort) => {
         if (!session.serverQuery || !session.columnMetaData) return;
@@ -665,12 +880,18 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
 
       onOpenInEditor: () => this.moveResultSetToEditor(session),
 
-      onAction: listing?.onAction,
+      onAction: listing
+        ? listing.onAction
+        : async (actionId, row, table) => {
+          if (actionId === RESULT_ROW_ACTIONS.delete) await deleteRow(row, table);
+        },
     };
 
-    const registration = listing?.actions?.length ? registerDataTable(dtOptions, handlers, post) : undefined;
+    const registration = rowActions?.length ? registerDataTable(dtOptions, handlers, post) : undefined;
     this.setRouter(message => handleDataTableMessage(message, dtOptions, handlers, post), registration);
     this.session = session;
+    // Not offered again when `update:` was tried and the table turned out not to be updatable
+    this.setEditMode(updatable ? `updatable` : options.editableRef && !options.ref ? `available` : undefined);
 
     if (this._view) {
       this._view.webview.html = renderDataTable(dtOptions, registration?.id);
@@ -679,7 +900,7 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
       if (carried) {
         appendDataTableRows(post, dtOptions, carriedRows, {
           isDone: session.isDone,
-          queryId: carriedQuery?.getId(),
+          queryId: carriedRequest.query?.getId(),
           executionTimeMs: session.executionTimeMs,
           jobId: session.jobId,
         });
@@ -695,19 +916,19 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
   private moveResultSetToEditor(session: ResultSetSession) {
     if (this.session !== session || this.host !== `view`) return;
 
-    if (this.fetchingEpoch === this.queryEpoch) {
+    if (this.fetchingEpoch === this.requestEpoch) {
       window.showInformationMessage(`Rows are still being fetched. Try again once they are shown.`);
       return;
     }
 
     // The editor tab owns the query from now on
-    const query = this.currentQuery;
-    this.currentQuery = undefined;
+    const request = this.currentRequest;
+    this.currentRequest = undefined;
     this.session = undefined;
-    this.queryEpoch++;
+    this.requestEpoch++;
 
     const target = openResultSetPanel(session.options.title || `SQL Results`);
-    target.adoptResultSet(session, query);
+    target.adoptResultSet(session, request);
 
     this.clear();
   }
@@ -759,9 +980,9 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
   }
 
   private dropResultSet() {
-    this.endQuery();
-    this.currentQuery = undefined;
-    this.queryEpoch++;
+    this.endRequest();
+    this.currentRequest = undefined;
+    this.requestEpoch++;
     this.loadingState = false;
     this.lastScrollerOptions = undefined;
   }
@@ -807,9 +1028,9 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
   clear() {
     this.setRouter(undefined);
     this.lastScrollerOptions = undefined;
-    this.queryEpoch++;
-    this.endQuery();
-    this.currentQuery = undefined;
+    this.requestEpoch++;
+    this.endRequest();
+    this.currentRequest = undefined;
 
     if (this.host === `panel` && this._view) {
       // Editor tabs are never reused
@@ -825,6 +1046,8 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
     this.tableRegistration = registration;
     this.session = undefined;
     this.tableSession = undefined;
+    this.settleFetchWaiters();
+    this.setEditMode(undefined);
   }
 }
 

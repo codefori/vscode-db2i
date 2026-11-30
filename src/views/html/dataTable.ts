@@ -33,6 +33,8 @@ export interface DataTableColumn<T> {
   sortable?: boolean;
   /** Native tooltip shown on the header cell, e.g. a SQL type description */
   headerTooltip?: string;
+  /** Label/value pairs shown in a hover table on the header cell, instead of `headerTooltip` */
+  headerDetails?: [string, string][];
 }
 
 /** Right-click row action: contribute a `webview/context` command with `when: webviewSection == dtRow && dtAction_<id>` that calls {@link runDataTableRowAction} */
@@ -57,9 +59,11 @@ export interface BasicColumn {
   jsType: "number" | "asString";
   isNullable: boolean;
   maxInputLength?: number;
+  /** False for a column the database fills in (RRN, identity): a new row leaves it out of the `INSERT`. Default true. */
+  insertable?: boolean;
 }
 
-/** Describes an updatable query result: the table an edited cell writes back to, and how */
+/** Describes an updatable query result: the table an edited cell or a new row writes back to, and how */
 export interface UpdatableInfo {
   table: string;
   columns: BasicColumn[];
@@ -101,7 +105,7 @@ export interface DataTableOptions<T> {
   awaitingRows?: boolean;
   /** With `streaming: true` — routes sort/search through `handlers.onSortChange`/`onSearchChange` instead of disabling them, so the caller can re-run the query server-side */
   serverQuery?: boolean;
-  /** Enables click-to-edit cells that write back with an `UPDATE ... WHERE ...` statement */
+  /** Enables click-to-edit cells that write back with an `UPDATE ... WHERE ...` statement, and new rows written with an `INSERT` (see {@link requestDataTableAddRow}) */
   updatable?: UpdatableInfo;
   /** Enables drag-to-resize column headers (and a double-click to reset a column to its natural width) */
   resizable?: boolean;
@@ -111,6 +115,8 @@ export interface DataTableOptions<T> {
   cancellable?: boolean;
   /** Spinner + text shown until the first page of data arrives (streaming) or the table is rendered (static, if set) */
   loadingText?: string;
+  /** Text always shown in the info popup */
+  info?: string;
 }
 
 /** What the user is currently looking at — carried over when the table moves to the editor */
@@ -139,8 +145,10 @@ export interface DataTableHandlers<T> {
   onSortChange?: (sort: { columnId: string; direction: "asc" | "desc" } | undefined) => void | Promise<void>;
   /** `serverQuery` only — fired (debounced) when the search box's text changes */
   onSearchChange?: (params: { query: string }) => void | Promise<void>;
-  /** Fired when the user finishes editing an updatable cell */
-  onCellUpdate?: (params: { id: number; statement: string; bindings: (string | number)[] }) => void | Promise<void>;
+  /** Fired when the user finishes editing an updatable cell. `cell` locates the edit in `rows` (by index and column id) with its new value. */
+  onCellUpdate?: (params: { id: number; statement: string; bindings: (string | number)[]; cell?: { row: number; column: string; value: string | number | null } }) => void | Promise<void>;
+  /** Fired when the user confirms a new row of an updatable table. Answer with {@link postDataTableInsertResponse}. */
+  onRowInsert?: (params: { id: number; statement: string; bindings: (string | number)[] }) => void | Promise<void>;
   /** Fired when the user clicks the in-webview Cancel button (see `cancellable`) */
   onCancel?: () => void | Promise<void>;
 }
@@ -155,12 +163,10 @@ const escapeHtml = (value: unknown): string =>
   }[ch] as string));
 
 /** Formats a cell value (pretty-printing JSON-looking strings); wraps it in `.dt-hoverable` when `wrapEditable` so the click-to-edit logic can find it */
-function formatCellValue(value: string | number | null | undefined, wrapEditable: boolean, nullable: boolean): string {
-  const nullableClass = wrapEditable && nullable ? ` dt-nullable` : ``;
-
+function formatCellValue(value: string | number | null | undefined, wrapEditable: boolean): string {
   if (value === null || value === undefined) {
     return wrapEditable
-      ? `<div class="dt-hoverable dt-null${nullableClass}" contenteditable="false">null</div>`
+      ? `<div class="dt-hoverable dt-null" contenteditable="false">null</div>`
       : `<span class="dt-null">null</span>`;
   }
 
@@ -174,7 +180,7 @@ function formatCellValue(value: string | number | null | undefined, wrapEditable
     try {
       const pretty = escapeHtml(JSON.stringify(JSON.parse(trimmed), null, 2));
       return wrapEditable
-        ? `<div class="dt-hoverable dt-json${nullableClass}" contenteditable="false">${pretty}</div>`
+        ? `<div class="dt-hoverable dt-json" contenteditable="false">${pretty}</div>`
         : `<span class="dt-json">${pretty}</span>`;
     } catch {
       // Not actually JSON — fall through to plain text
@@ -183,7 +189,7 @@ function formatCellValue(value: string | number | null | undefined, wrapEditable
 
   const escaped = escapeHtml(str);
   return wrapEditable
-    ? `<div class="dt-hoverable${nullableClass}" contenteditable="false">${escaped}</div>`
+    ? `<div class="dt-hoverable" contenteditable="false">${escaped}</div>`
     : escaped;
 }
 
@@ -194,6 +200,7 @@ interface WireColumn {
   align: "left" | "right" | "center";
   sortable: boolean;
   tooltip: string;
+  details: [string, string][];
 }
 
 interface WireRow {
@@ -218,12 +225,9 @@ function toWireColumns<T>(columns: DataTableColumn<T>[], streaming: boolean, ser
     track: col.width ?? `max-content`,
     align: col.align ?? `left`,
     sortable: streaming && !serverQuery ? false : col.sortable !== false,
-    tooltip: col.headerTooltip ?? ``,
+    tooltip: col.headerDetails?.length ? `` : col.headerTooltip ?? ``,
+    details: col.headerDetails ?? [],
   }));
-}
-
-function nullableColumnIds(updatable: UpdatableInfo | undefined): Set<string> | undefined {
-  return updatable ? new Set(updatable.columns.filter(c => c.isNullable).map(c => c.name)) : undefined;
 }
 
 /** Structured values (e.g. an ARRAY column, which the driver returns as an object) become JSON text instead of `[object Object]` */
@@ -246,11 +250,10 @@ function rowToWire<T>(
   columns: DataTableColumn<T>[],
   actions: DataTableRowAction<T>[],
   wrapEditable: boolean,
-  nullableIds: Set<string> | undefined,
 ): WireRow {
   const rawValues = columns.map(col => plainValue(col.value(row)));
   const cells = columns.map((col, c) =>
-    col.html ? col.html(row) : formatCellValue(rawValues[c], wrapEditable, !!nullableIds?.has(col.id)),
+    col.html ? col.html(row) : formatCellValue(rawValues[c], wrapEditable),
   );
   const searchText = columns
     .map((col, c) => (col.searchable === false ? `` : String(rawValues[c] ?? ``)))
@@ -273,10 +276,9 @@ function toWire<T>(options: DataTableOptions<T>, tableId: string) {
   const streaming = options.streaming === true;
   const serverQuery = streaming && options.serverQuery === true;
   const wrapEditable = options.updatable !== undefined;
-  const nullableIds = nullableColumnIds(options.updatable);
 
   const wireColumns = toWireColumns(columns, streaming, serverQuery);
-  const wireRows = options.rows.map((row, i) => rowToWire(row, i, columns, actions, wrapEditable, nullableIds));
+  const wireRows = options.rows.map((row, i) => rowToWire(row, i, columns, actions, wrapEditable));
 
   let initialSort = -1;
   let initialDir: "asc" | "desc" = `asc`;
@@ -310,6 +312,7 @@ function toWire<T>(options: DataTableOptions<T>, tableId: string) {
     collapsedInitialWidth: options.collapsedInitialWidth ?? null,
     cancellable: options.cancellable === true,
     loadingText: options.loadingText ?? null,
+    info: options.info ?? ``,
   };
 }
 
@@ -416,6 +419,20 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
       border-bottom: 1px solid var(--dt-border);
     }
     #title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #dtEditBadge {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 8px;
+      border-radius: 10px;
+      font-size: 0.9em;
+      white-space: nowrap;
+      color: var(--vscode-badge-foreground);
+      background-color: var(--vscode-badge-background);
+      cursor: default;
+    }
+    #dtEditBadge svg { display: block; }
     #search { width: min(280px, 45vw); }
     #toolbarEnd { margin-left: auto; display: flex; align-items: center; gap: 6px; }
     .dt-search-icon { display: flex; align-items: center; color: var(--dt-muted); }
@@ -448,6 +465,26 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
       box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
     }
     #dtModifiedPopup[hidden] { display: none; }
+    #dtHeaderHover {
+      position: fixed;
+      z-index: 10;
+      display: grid;
+      grid-template-columns: auto auto;
+      gap: 2px 12px;
+      margin: 0;
+      max-width: min(480px, calc(100vw - 16px));
+      padding: 4px 8px;
+      border-radius: 3px;
+      font-size: var(--vscode-font-size, 13px);
+      color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground));
+      background-color: var(--vscode-editorHoverWidget-background, var(--vscode-editor-background));
+      border: 1px solid var(--vscode-editorHoverWidget-border, var(--dt-border));
+      box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+      pointer-events: none;
+    }
+    #dtHeaderHover[hidden] { display: none; }
+    #dtHeaderHover dt { font-weight: 600; }
+    #dtHeaderHover dd { margin: 0; overflow-wrap: anywhere; }
     #openInEditor { flex: 0 0 auto; }
     #openInEditor svg { display: block; }
 
@@ -491,6 +528,10 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
       user-select: none;
     }
     .dt-h.sortable { cursor: pointer; }
+    /* Dragging a header moves its column; the bar shows where it will land */
+    .dt-h.dt-dragging { opacity: 0.5; }
+    .dt-h.dt-drop-before { box-shadow: inset 3px 0 0 var(--dt-accent); }
+    .dt-h.dt-drop-after { box-shadow: inset -3px 0 0 var(--dt-accent); }
     .dt-h .arrow { margin-left: 5px; opacity: 0.7; font-size: 0.85em; }
     .dt-h-label { display: inline; }
 
@@ -524,21 +565,44 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
       outline: 1px solid var(--dt-accent);
       outline-offset: -1px;
     }
-    .dt-hoverable[contenteditable="true"].dt-nullable:before {
-      color: var(--vscode-foreground);
-      position: absolute;
-      transform: translateY(-24px);
-      content: "Shift+Enter for null";
-      background-color: var(--vscode-list-hoverBackground);
-      opacity: 1;
-      padding: 2px;
-      font-style: normal;
-      font-weight: normal;
-      border: 1px solid var(--dt-accent);
-      width: max-content;
-      z-index: 2;
+
+    /* New row of an updatable table, until its INSERT runs */
+    .dt-row.dt-draft > .dt-c { background-color: var(--vscode-diffEditor-insertedLineBackground, rgba(155, 185, 85, 0.2)); }
+    .dt-row.dt-draft.dt-pending > .dt-c { opacity: 0.6; }
+    .dt-draft-value { min-height: 1lh; }
+    .dt-draft-value[contenteditable="true"] {
+      outline: 1px solid var(--dt-border);
+      outline-offset: -1px;
     }
-    .dt-c:has(.dt-hoverable) { position: relative; }
+    .dt-draft-value[contenteditable="true"]:focus { outline-color: var(--dt-accent); }
+    .dt-draft-value:empty::before {
+      content: attr(data-placeholder);
+      font-style: italic;
+      color: var(--dt-muted);
+    }
+    .dt-draft-value.dt-null:empty::before { color: var(--dt-null-color); font-weight: bold; }
+    .dt-draft-fixed { font-style: italic; color: var(--dt-muted); }
+
+    /* Statement an edit or a new row will run, above the grid so it can wrap. Always shown, so the grid doesn't move under the pointer. */
+    #dtUpdateMessage {
+      flex: 0 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      max-height: 30vh;
+      overflow-y: auto;
+      padding: 4px 14px;
+      background-color: var(--dt-surface);
+      border-bottom: 1px solid var(--dt-border);
+    }
+    #dtUpdateMessage pre {
+      margin: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-family: var(--vscode-editor-font-family, monospace);
+    }
+    #dtUpdateMessage .dt-hint { color: var(--dt-muted); }
+    #dtUpdateMessage .dt-error { color: var(--vscode-errorForeground); }
 
     .dt-grip {
       position: absolute;
@@ -575,8 +639,6 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
     #pager { display: flex; align-items: center; gap: 4px; }
     #pager[hidden] { display: none; }
     #rangeInfo { color: var(--dt-muted); }
-    #dtUpdateMessage { font-family: monospace; }
-    #dtUpdateMessage:empty { display: none; }
 
     /* --- initial loading overlay (streaming, or a static table opened while still loading) --- */
     #dtLoading {
@@ -656,8 +718,15 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
 <body style="padding: 0;">
   <div id="toolbar" ${showToolbar ? `` : `style="display:none"`}>
     <span id="title" title="${escapeHtml(model.title)}">${escapeHtml(model.title)}</span>
+    ${model.updatable ? /*html*/ `<span id="dtEditBadge" title="Changes are written to ${escapeHtml(model.updatable.table)}: click a cell to change it, right-click a row to delete it, use Add Row to insert one">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true">
+        <path d="M11 2.5 13.5 5 6 12.5H3.5V10z"/>
+        <path d="M9.5 4 12 6.5"/>
+      </svg>
+      Editing ${escapeHtml(model.updatable.table)}
+    </span>` : ``}
     <span id="toolbarEnd">
-      <span id="dtModified" role="button" tabindex="0" aria-label="Sort or filter applied" aria-controls="dtModifiedPopup" aria-expanded="false" hidden>
+      <span id="dtModified" role="button" tabindex="0" aria-label="Query details" aria-controls="dtModifiedPopup" aria-expanded="false" hidden>
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
           <circle cx="8" cy="8" r="6.4"/>
           <path d="M8 7.2v4.3" stroke-linecap="round"/>
@@ -684,6 +753,8 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
     </span>
   </div>
 
+  ${model.updatable ? /*html*/ `<div id="dtUpdateMessage" aria-live="polite"></div>` : ``}
+  <dl id="dtHeaderHover" role="tooltip" hidden></dl>
   <div id="gridScroll">
     <div id="grid"></div>
     <div id="empty">${escapeHtml(model.emptyMessage)}</div>
@@ -701,7 +772,6 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
       <span id="dtStatus"></span>
       <span id="dtJobId"></span>
       <span class="spacer"></span>
-      <span id="dtUpdateMessage"></span>
     ` : /*html*/ `
       <span id="subtitle">${escapeHtml(initialSubtitle)}</span>
       <span class="spacer"></span>
@@ -740,14 +810,51 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
     };
     let headerBuilt = false;
     let handleCellResponse = function (id, success) {};
+    let handleInsertResponse = function (id, success) {};
+    let discardDraftRow = function () {};
+    let openDraftRow = function () {};
 
     const el = (id) => document.getElementById(id);
     const grid = el("grid");
 
-    function gridTemplate() {
+    // Columns in the order shown (indexes into MODEL.columns), and each column's grid track by that index
+    let columnOrder = [];
+    let columnTracks = [];
+
+    function resetColumnLayout() {
       const capped = MODEL.resizable && MODEL.collapsedInitialWidth;
-      const tracks = MODEL.columns.map((c) => (capped ? MODEL.collapsedInitialWidth : c.track));
-      return tracks.join(" ") + " minmax(0, 1fr)";
+      columnOrder = MODEL.columns.map((_, i) => i);
+      columnTracks = MODEL.columns.map((c) => (capped ? MODEL.collapsedInitialWidth : c.track));
+    }
+
+    function applyGridTemplate() {
+      grid.style.gridTemplateColumns = columnOrder.map((i) => columnTracks[i] || "max-content").join(" ") + " minmax(0, 1fr)";
+    }
+
+    /** Appends a row's cells (indexed by column) in the order the columns are shown */
+    function appendInColumnOrder(rowEl, cells, before) {
+      const order = columnOrder.length === cells.length ? columnOrder : cells.map((_, i) => i);
+      order.forEach((c) => { if (cells[c]) rowEl.insertBefore(cells[c], before || null); });
+    }
+
+    function moveColumn(from, to, after) {
+      const order = columnOrder.filter((c) => c !== from);
+      const at = order.indexOf(to) + (after ? 1 : 0);
+      order.splice(at, 0, from);
+      if (order.every((c, i) => c === columnOrder[i])) return;
+      columnOrder = order;
+      applyGridTemplate();
+
+      const headerFiller = grid.querySelector(":scope > .dt-h.dt-filler");
+      const headers = [];
+      grid.querySelectorAll(":scope > .dt-h:not(.dt-filler)").forEach((h) => { headers[Number(h.dataset.c)] = h; });
+      appendInColumnOrder(grid, headers, headerFiller);
+
+      grid.querySelectorAll(":scope > .dt-row").forEach((rowEl) => {
+        const cells = [];
+        Array.from(rowEl.children).forEach((cell) => { if (cell.dataset.c !== undefined) cells[Number(cell.dataset.c)] = cell; });
+        appendInColumnOrder(rowEl, cells, rowEl.querySelector(":scope > .dt-filler"));
+      });
     }
 
     function headerCellCount() {
@@ -755,54 +862,154 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
     }
 
     // ----- header ----------------------------------------------------------
+    let headerHoverTimer;
+
+    function showHeaderHover(h, index) {
+      const details = MODEL.columns[index]?.details;
+      if (!details || !details.length || !h.isConnected) return;
+      const hover = el("dtHeaderHover");
+      hover.replaceChildren(...details.flatMap(([label, value]) => {
+        const dt = document.createElement("dt");
+        dt.textContent = label;
+        const dd = document.createElement("dd");
+        dd.textContent = value;
+        return [dt, dd];
+      }));
+      hover.hidden = false;
+      const rect = h.getBoundingClientRect();
+      const margin = 8;
+      const left = Math.min(rect.left, window.innerWidth - hover.offsetWidth - margin);
+      hover.style.left = Math.max(margin, left) + "px";
+      hover.style.top = (rect.bottom + 4) + "px";
+    }
+
+    function hideHeaderHover() {
+      clearTimeout(headerHoverTimer);
+      el("dtHeaderHover").hidden = true;
+    }
+
+    function attachHeaderHover(h, index) {
+      h.addEventListener("mouseenter", () => {
+        clearTimeout(headerHoverTimer);
+        headerHoverTimer = setTimeout(() => showHeaderHover(h, index), 500);
+      });
+      h.addEventListener("mouseleave", hideHeaderHover);
+      h.addEventListener("mousedown", hideHeaderHover);
+    }
+
+    el("gridScroll").addEventListener("scroll", hideHeaderHover, { passive: true });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideHeaderHover(); });
+
     function attachGrip(headerCell, index) {
       const grip = document.createElement("div");
       grip.className = "dt-grip";
       grip.addEventListener("mousedown", (e) => {
         e.stopPropagation();
+        // Keeps the header from starting a column drag, so a drag on the grip only resizes
+        e.preventDefault();
         state.adjustingColumn = index;
         state.startOffset = headerCell.offsetWidth - e.pageX;
       });
-      // Otherwise the click generated on mouseup bubbles to the header and toggles sort.
-      grip.addEventListener("click", (e) => e.stopPropagation());
       grip.addEventListener("dblclick", (e) => {
         e.stopPropagation();
-        const tracks = grid.style.gridTemplateColumns.split(" ");
-        tracks[index] = "max-content";
-        grid.style.gridTemplateColumns = tracks.join(" ");
+        columnTracks[index] = "max-content";
+        applyGridTemplate();
       });
       headerCell.appendChild(grip);
     }
 
     if (MODEL.resizable) {
+      let endedResize = false;
       document.addEventListener("mousemove", (e) => {
         if (state.adjustingColumn === undefined) return;
-        const tracks = grid.style.gridTemplateColumns.split(" ");
-        tracks[state.adjustingColumn] = Math.max(state.startOffset + e.pageX, 40) + "px";
-        grid.style.gridTemplateColumns = tracks.join(" ");
+        columnTracks[state.adjustingColumn] = Math.max(state.startOffset + e.pageX, 40) + "px";
+        applyGridTemplate();
       });
-      document.addEventListener("mouseup", () => { state.adjustingColumn = undefined; });
+      document.addEventListener("mouseup", () => {
+        if (state.adjustingColumn === undefined) return;
+        state.adjustingColumn = undefined;
+        // The click that follows lands on whatever holds both the grip and the release point,
+        // usually the header itself, and would toggle its sort.
+        endedResize = true;
+        setTimeout(() => { endedResize = false; });
+      });
+      document.addEventListener("click", (e) => {
+        if (!endedResize) return;
+        endedResize = false;
+        e.stopPropagation();
+        e.preventDefault();
+      }, true);
+    }
+
+    // ----- drag a header onto another to move its column ----------------
+    let draggedColumn;
+
+    function clearDropMarks() {
+      grid.querySelectorAll(":scope > .dt-drop-before, :scope > .dt-drop-after").forEach((h) => h.classList.remove("dt-drop-before", "dt-drop-after"));
+    }
+
+    function attachColumnDrag(h, index) {
+      h.draggable = true;
+      h.addEventListener("dragstart", (e) => {
+        hideHeaderHover();
+        draggedColumn = index;
+        h.classList.add("dt-dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", MODEL.columns[index]?.title ?? "");
+      });
+      h.addEventListener("dragover", (e) => {
+        if (draggedColumn === undefined) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        const rect = h.getBoundingClientRect();
+        const after = e.clientX > rect.left + rect.width / 2;
+        if (!h.classList.contains(after ? "dt-drop-after" : "dt-drop-before")) {
+          clearDropMarks();
+          if (draggedColumn !== index) h.classList.add(after ? "dt-drop-after" : "dt-drop-before");
+        }
+      });
+      h.addEventListener("dragleave", (e) => {
+        if (!h.contains(e.relatedTarget)) h.classList.remove("dt-drop-before", "dt-drop-after");
+      });
+      h.addEventListener("drop", (e) => {
+        if (draggedColumn === undefined) return;
+        e.preventDefault();
+        const after = h.classList.contains("dt-drop-after");
+        const before = h.classList.contains("dt-drop-before");
+        if (draggedColumn !== index && (after || before)) moveColumn(draggedColumn, index, after);
+      });
+      h.addEventListener("dragend", () => {
+        draggedColumn = undefined;
+        clearDropMarks();
+        h.classList.remove("dt-dragging");
+      });
     }
 
     function buildHeader() {
+      hideHeaderHover();
       Array.from(grid.querySelectorAll(":scope > .dt-h")).forEach((n) => n.remove());
-      grid.style.gridTemplateColumns = gridTemplate();
-      MODEL.columns.forEach((col, index) => {
+      resetColumnLayout();
+      applyGridTemplate();
+      const headers = MODEL.columns.map((col, index) => {
         const h = document.createElement("div");
         h.className = "dt-h" + (col.sortable ? " sortable" : "");
+        h.dataset.c = String(index);
         if (col.tooltip) h.title = col.tooltip;
         const label = document.createElement("span");
         label.className = "dt-h-label";
         label.textContent = col.title;
         h.appendChild(label);
         if (col.sortable) h.addEventListener("click", () => toggleSort(index));
+        attachHeaderHover(h, index);
         const arrow = document.createElement("span");
         arrow.className = "arrow";
         arrow.dataset.for = String(index);
         h.appendChild(arrow);
         if (MODEL.resizable) attachGrip(h, index);
-        grid.appendChild(h);
+        attachColumnDrag(h, index);
+        return h;
       });
+      appendInColumnOrder(grid, headers);
       const filler = document.createElement("div");
       filler.className = "dt-h dt-filler";
       grid.appendChild(filler);
@@ -810,7 +1017,8 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
     }
 
     function updateHeaderTitles() {
-      const headers = Array.from(grid.querySelectorAll(":scope > .dt-h:not(.dt-filler)"));
+      const headers = [];
+      grid.querySelectorAll(":scope > .dt-h:not(.dt-filler)").forEach((h) => { headers[Number(h.dataset.c)] = h; });
       MODEL.columns.forEach((col, i) => {
         const h = headers[i];
         if (!h) return;
@@ -955,15 +1163,17 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
         rowEl.dataset.vscodeContext = JSON.stringify(context);
       }
       if (wireRow.p) rowEl.dataset.primary = wireRow.p;
-      wireRow.c.forEach((cellHtml, c) => {
+      const cells = wireRow.c.map((cellHtml, c) => {
         const col = MODEL.columns[c];
         const cell = document.createElement("div");
         cell.className = "dt-c" + (col && col.align !== "left" ? " " + col.align : "");
+        cell.dataset.c = String(c);
         if (MODEL.updatable && col) cell.dataset.col = col.id;
         cell.innerHTML = cellHtml;
         if (terms.length) highlightIn(cell, terms);
-        rowEl.appendChild(cell);
+        return cell;
       });
+      appendInColumnOrder(rowEl, cells);
       const filler = document.createElement("div");
       filler.className = "dt-c dt-filler";
       rowEl.appendChild(filler);
@@ -1001,9 +1211,10 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
     let modifiedPinned = false;
 
     function setModification(text) {
-      modifiedIcon.hidden = !text;
-      modifiedPopup.textContent = text || "";
-      if (!text) hideModificationPopup();
+      const shown = [text, MODEL.info].filter(Boolean).join("\\n\\n");
+      modifiedIcon.hidden = !shown;
+      modifiedPopup.textContent = shown;
+      if (!shown) hideModificationPopup();
       else if (!modifiedPopup.hidden) placeModificationPopup();
     }
 
@@ -1058,6 +1269,7 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
       if (e.key === "Escape" && !modifiedPopup.hidden) hideModificationPopup();
     });
     window.addEventListener("resize", () => { if (!modifiedPopup.hidden) placeModificationPopup(); });
+    setModification("");
 
     function localModificationText() {
       const lines = [];
@@ -1114,6 +1326,7 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
 
     // Drops rows on screen and shows the loading overlay again, keeping the built header.
     function resetStreamingRows() {
+      discardDraftRow();
       const headerCount = headerCellCount();
       while (grid.children.length > headerCount) grid.removeChild(grid.lastChild);
       MODEL.rows = [];
@@ -1145,7 +1358,7 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
       const doneSuffix = state.isDone ? " End of data." : " More available.";
       const timed = typeof data.executionTimeMs === "number";
       const statusEl = el("dtStatus");
-      if (MODEL.columns.length === 0) {
+      if (data.isCL === true || MODEL.columns.length === 0) {
         statusEl.textContent = timed ? "Executed in " + Math.round(data.executionTimeMs) + "ms." : "Executed.";
       } else if (timed) {
         statusEl.textContent = "Loaded " + MODEL.rows.length + " rows in " + Math.round(data.executionTimeMs) + "ms." + doneSuffix + updatableSuffix;
@@ -1170,9 +1383,9 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
       return state.appliedQuery.trim() ? MODEL.emptyMessage : (MODEL.noRowsMessage || "No rows returned.");
     }
 
-    // Rows are append-only, so a row's index is also its position on screen
+    // Rows are append-only, so a row's index is also its position on screen (a new row being typed is not one of them)
     function removeStreamingRow(index) {
-      const rowEls = grid.querySelectorAll(":scope > .dt-row");
+      const rowEls = grid.querySelectorAll(":scope > .dt-row:not(.dt-draft)");
       if (!rowEls[index]) return;
       rowEls[index].remove();
       MODEL.rows.splice(index, 1);
@@ -1293,11 +1506,31 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
         return !isNaN(str) && !isNaN(parseFloat(str));
       }
 
-      function updateMessageContent(show, initialMessage) {
+      // Statement (or error) on top, keys below
+      function showSqlPreview(text, hintText, isError) {
         const box = el("dtUpdateMessage");
         if (!box) return;
-        if (initialMessage) box.innerHTML = initialMessage;
-        box.style.display = show ? "" : "none";
+        const statement = document.createElement("pre");
+        statement.textContent = text;
+        if (isError) statement.className = "dt-error";
+        const hint = document.createElement("span");
+        hint.className = "dt-hint";
+        hint.textContent = hintText;
+        box.replaceChildren(statement, hint);
+      }
+
+      function showIdleHint() {
+        const box = el("dtUpdateMessage");
+        if (!box) return;
+        const hint = document.createElement("span");
+        hint.className = "dt-hint";
+        hint.textContent = "Click a cell to change it, right-click a row to delete it, or use Add Row in the toolbar to insert one.";
+        box.replaceChildren(hint);
+      }
+
+      function restorePreview() {
+        if (draft) showDraftPreview();
+        else showIdleHint();
       }
 
       function restoreCell(cellNode, originalValue, wasNull) {
@@ -1305,10 +1538,10 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
         cellNode.classList.toggle("dt-null", wasNull);
       }
 
-      function requestCellUpdate(cellNode, originalValue, wasNull, statement, bindings) {
+      function requestCellUpdate(cellNode, originalValue, wasNull, statement, bindings, cell) {
         const id = ++cellCounter;
         updateRequests[id] = { cellNode, originalValue, wasNull };
-        vscode.postMessage({ command: "update", id, update: statement, bindings });
+        vscode.postMessage({ command: "update", id, update: statement, bindings, cell });
       }
 
       handleCellResponse = function (id, success) {
@@ -1344,6 +1577,13 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
           }
         });
 
+        // Without every key column the WHERE could match other rows too
+        const missingKeys = updateKeyColumns.filter((c) => !(c.name in idValues)).map((c) => c.name);
+        if (missingKeys.length) {
+          showSqlPreview("Add " + missingKeys.join(", ") + " to the select to change rows of " + updateTable.table + ".", "These columns identify the row.", true);
+          return;
+        }
+
         const originalValue = hoverable.innerText;
         const editableNode = hoverable;
         const wasNull = editableNode.classList.contains("dt-null");
@@ -1374,7 +1614,6 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
 
           const conditions = [];
           updateKeyColumns.forEach((keyColumn) => {
-            if (!(keyColumn.name in idValues)) return;
             const value = idValues[keyColumn.name];
             const target = useRrn && keyColumn.name === "RRN" ? "RRN(t)" : keyColumn.name;
             if (value === null) {
@@ -1405,9 +1644,11 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
           return { updateStatement, bindings, saneStatement };
         };
 
+        const updateHint = "Enter to save" + (chosenColumnDetail.isNullable ? ", Shift+Enter for null" : "") + ", Escape to cancel";
         const updateMessageWithSql = (newValue) => {
           const sql = getSqlStatement(newValue, true, false);
-          if (sql) updateMessageContent(true, "<pre style=\\"margin:0;\\">" + sql.saneStatement + "</pre>");
+          if (sql) showSqlPreview(sql.saneStatement, updateHint, false);
+          else showSqlPreview("Not a valid value for " + chosenColumn, updateHint, true);
         };
 
         if (wasNull) {
@@ -1415,9 +1656,12 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
         }
         editableNode.contentEditable = true;
         editableNode.focus();
-        updateMessageWithSql(originalValue);
+        updateMessageWithSql(wasNull ? "" : originalValue);
 
         let nullify = false;
+        // Enter saves even an unchanged empty value (null to ''), Escape discards any change
+        let confirmed = false;
+        let cancelled = false;
 
         const keydownEvent = (ev) => {
           const newValue = editableNode.innerText;
@@ -1427,11 +1671,12 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
           switch (ev.key) {
             case "Enter":
               if (chosenColumnDetail.isNullable && ev.shiftKey) nullify = true;
+              confirmed = true;
               ev.preventDefault();
               editableNode.blur();
               break;
             case "Escape":
-              restoreCell(editableNode, originalValue, wasNull);
+              cancelled = true;
               editableNode.blur();
               break;
           }
@@ -1445,14 +1690,14 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
         };
 
         const finishEditing = () => {
-          updateMessageContent(false);
+          restorePreview();
           editableNode.removeEventListener("keydown", keydownEvent);
           editableNode.removeEventListener("keyup", keyupEvent);
           editableNode.contentEditable = false;
 
           let newValue = editableNode.innerText;
-          // A null cell is emptied for editing: leaving it empty is no change
-          const unchanged = wasNull ? (nullify || newValue === "") : (!nullify && newValue === originalValue);
+          // A null cell is emptied for editing: leaving it empty is no change, unless Enter saves it as ''
+          const unchanged = cancelled || (wasNull ? (nullify || (newValue === "" && !confirmed)) : (!nullify && newValue === originalValue));
           if (unchanged) {
             restoreCell(editableNode, originalValue, wasNull);
             return;
@@ -1475,13 +1720,195 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
             editableNode.classList.remove("dt-null");
           }
 
-          requestCellUpdate(editableNode, originalValue, wasNull, sql.updateStatement, sql.bindings);
+          const value = nullify ? null : (chosenColumnDetail.jsType === "number" ? Number(newValue) : newValue);
+          const cell = { row: Number(rowEl.dataset.i), column: chosenColumn, value };
+          requestCellUpdate(editableNode, originalValue, wasNull, sql.updateStatement, sql.bindings, cell);
         };
 
         editableNode.addEventListener("blur", (ev) => { ev.stopPropagation(); finishEditing(); }, { once: true });
         editableNode.addEventListener("keydown", keydownEvent);
         editableNode.addEventListener("keyup", keyupEvent);
       });
+
+      // ----- new row: typed in place, written with an INSERT --------------
+      let draft = null;
+
+      // Names Db2 folds to upper case need no quotes
+      function sqlName(name) {
+        return /^[A-Z_#@$][A-Z0-9_#@$]*$/.test(name) ? name : '"' + name.replace(/"/g, '""') + '"';
+      }
+
+      // undefined = left empty, so the column gets its default
+      function draftValue(cell) {
+        if (cell.isNull) return null;
+        const text = cell.node.innerText;
+        return text === "" ? undefined : text;
+      }
+
+      function buildInsertStatement() {
+        const names = [], markers = [], literals = [], bindings = [];
+        for (const cell of draft.cells) {
+          const value = draftValue(cell);
+          if (value === undefined) continue;
+          names.push(sqlName(cell.detail.name));
+          if (value === null) {
+            markers.push("NULL");
+            literals.push("NULL");
+          } else if (cell.detail.jsType === "number") {
+            const number = value.trim();
+            if (!isNumeric(number)) return { error: cell.detail.name + " needs a number" };
+            markers.push("?");
+            literals.push(number);
+            bindings.push(number);
+          } else {
+            markers.push("?");
+            literals.push("'" + value.replace(/'/g, "''") + "'");
+            bindings.push(value);
+          }
+        }
+        if (names.length === 0) return { error: "Enter a value in at least one column" };
+        const start = "INSERT INTO " + updateTable.table + " (" + names.join(", ") + ") VALUES (";
+        return { statement: start + markers.join(", ") + ")", saneStatement: start + literals.join(", ") + ")", bindings };
+      }
+
+      function showDraftPreview() {
+        if (!draft) return;
+        const sql = buildInsertStatement();
+        showSqlPreview(sql.error || sql.saneStatement, "Enter to insert, Shift+Enter for null, Escape to cancel", !!sql.error);
+      }
+
+      function focusDraft() {
+        // The first editable cell on screen, which may not be the first one in draft.cells once columns are moved
+        if (draft) draft.rowEl.querySelector('.dt-draft-value[contenteditable="true"]')?.focus();
+      }
+
+      function setDraftEditable(editable) {
+        draft.rowEl.classList.toggle("dt-pending", !editable);
+        draft.cells.forEach((cell) => { cell.node.contentEditable = editable ? "true" : "false"; });
+      }
+
+      // Shift+Enter switches a nullable column between null and its default
+      function toggleDraftNull(cell) {
+        cell.isNull = !cell.isNull;
+        cell.node.replaceChildren();
+        cell.node.classList.toggle("dt-null", cell.isNull);
+        cell.node.dataset.placeholder = cell.isNull ? "null" : "default";
+        showDraftPreview();
+      }
+
+      function attachDraftCell(cell) {
+        const node = cell.node;
+        node.addEventListener("keydown", (ev) => {
+          switch (ev.key) {
+            case "Enter":
+              ev.preventDefault();
+              if (!ev.shiftKey) commitDraftRow();
+              else if (cell.detail.isNullable) toggleDraftNull(cell);
+              return;
+            case "Escape":
+              ev.preventDefault();
+              discardDraftRow();
+              return;
+          }
+          const max = cell.detail.maxInputLength;
+          const typing = ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey;
+          if (max && typing && node.innerText.length >= max && window.getSelection().isCollapsed) ev.preventDefault();
+        });
+        node.addEventListener("input", () => {
+          // Emptying a cell can leave a <br> behind, which would hide the placeholder
+          if (node.childNodes.length === 1 && node.firstChild.nodeName === "BR") node.replaceChildren();
+          if (node.textContent !== "" && cell.isNull) {
+            cell.isNull = false;
+            node.classList.remove("dt-null");
+            node.dataset.placeholder = "default";
+          }
+          showDraftPreview();
+        });
+        node.addEventListener("focus", showDraftPreview);
+        // Keeps formatting out of the cell
+        node.addEventListener("paste", (ev) => {
+          ev.preventDefault();
+          document.execCommand("insertText", false, ev.clipboardData ? ev.clipboardData.getData("text/plain") : "");
+        });
+      }
+
+      openDraftRow = function () {
+        if (draft) {
+          focusDraft();
+          return;
+        }
+
+        const rowEl = document.createElement("div");
+        rowEl.className = "dt-row dt-draft";
+        const cells = [];
+        const cellEls = MODEL.columns.map((col, index) => {
+          const cellEl = document.createElement("div");
+          cellEl.className = "dt-c" + (col.align !== "left" ? " " + col.align : "");
+          cellEl.dataset.c = String(index);
+          const node = document.createElement("div");
+          node.className = "dt-draft-value";
+          const detail = updateTable.columns.find((c) => c.name === col.id);
+          if (detail && detail.insertable !== false) {
+            node.contentEditable = "true";
+            node.spellcheck = false;
+            node.dataset.placeholder = "default";
+            cells.push({ detail, node, isNull: false });
+          } else {
+            node.classList.add("dt-draft-fixed");
+            node.textContent = detail ? "generated" : "default";
+          }
+          cellEl.appendChild(node);
+          return cellEl;
+        });
+        if (cells.length === 0) return;
+        appendInColumnOrder(rowEl, cellEls);
+        const filler = document.createElement("div");
+        filler.className = "dt-c dt-filler";
+        rowEl.appendChild(filler);
+
+        // On top, so rows still streaming in don't push it away
+        grid.insertBefore(rowEl, grid.querySelector(":scope > .dt-row"));
+        draft = { rowEl, cells, pendingId: undefined };
+        cells.forEach(attachDraftCell);
+        el("gridScroll").scrollTop = 0;
+        focusDraft();
+        showDraftPreview();
+      };
+
+      function commitDraftRow() {
+        if (!draft || draft.pendingId) return;
+        const sql = buildInsertStatement();
+        if (sql.error) {
+          showDraftPreview();
+          return;
+        }
+        const id = ++cellCounter;
+        draft.pendingId = id;
+        setDraftEditable(false);
+        vscode.postMessage({ command: "insert", id, statement: sql.statement, bindings: sql.bindings });
+      }
+
+      discardDraftRow = function () {
+        if (!draft) return;
+        draft.rowEl.remove();
+        draft = null;
+        showIdleHint();
+      };
+
+      // On failure the row stays, so the values can be fixed
+      handleInsertResponse = function (id, success) {
+        if (!draft || draft.pendingId !== id) return;
+        if (success) {
+          discardDraftRow();
+        } else {
+          draft.pendingId = undefined;
+          setDraftEditable(true);
+          focusDraft();
+          showDraftPreview();
+        }
+      };
+
+      showIdleHint();
     })();
 
     // ----- primary row action (double click) ------------------------
@@ -1554,6 +1981,9 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
         case "cellResponse":
           if (data.id) handleCellResponse(data.id, data.success === true);
           break;
+        case "insertResponse":
+          if (data.id) handleInsertResponse(data.id, data.success === true);
+          break;
         case "requestFetch":
           state.myQueryId = data.queryId !== undefined ? data.queryId : state.myQueryId;
           state.allRows = state.allRows || data.allRows === true;
@@ -1561,6 +1991,9 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
           break;
         case "requestOpenInEditor":
           postOpenInEditor();
+          break;
+        case "requestAddRow":
+          openDraftRow();
           break;
         case "setQueryModification":
           setModification(data.text);
@@ -1631,7 +2064,11 @@ export async function handleDataTableMessage<T>(
       return true;
     }
     case `update`: {
-      await handlers.onCellUpdate?.({ id: message.id, statement: message.update, bindings: message.bindings ?? [] });
+      await handlers.onCellUpdate?.({ id: message.id, statement: message.update, bindings: message.bindings ?? [], cell: message.cell });
+      return true;
+    }
+    case `insert`: {
+      await handlers.onRowInsert?.({ id: message.id, statement: message.statement, bindings: message.bindings ?? [] });
       return true;
     }
     case `cancel`: {
@@ -1695,6 +2132,7 @@ export function appendDataTableRows<T>(
     executionTimeMs?: number;
     jobId?: string;
     updateCount?: number;
+    isCL?:boolean
   },
 ): void {
   if (meta.columns) {
@@ -1703,9 +2141,8 @@ export function appendDataTableRows<T>(
 
   const actions = options.actions ?? [];
   const wrapEditable = options.updatable !== undefined;
-  const nullableIds = nullableColumnIds(options.updatable);
   const startIndex = options.rows.length;
-  const wireRows = newRows.map((row, i) => rowToWire(row, startIndex + i, options.columns, actions, wrapEditable, nullableIds));
+  const wireRows = newRows.map((row, i) => rowToWire(row, startIndex + i, options.columns, actions, wrapEditable));
   options.rows.push(...newRows);
 
   post({
@@ -1716,6 +2153,7 @@ export function appendDataTableRows<T>(
     executionTimeMs: meta.executionTimeMs,
     jobId: meta.jobId,
     updateCount: meta.updateCount,
+    isCL: meta.isCL
   });
 }
 
@@ -1735,6 +2173,11 @@ export function postDataTableCellResponse(post: (message: any) => void, id: numb
   post({ command: `cellResponse`, id, success });
 }
 
+/** Tell an updatable table whether the `INSERT` of its new row succeeded (the row goes away, or stays to be fixed) */
+export function postDataTableInsertResponse(post: (message: any) => void, id: number, success: boolean): void {
+  post({ command: `insertResponse`, id, success });
+}
+
 /** Clears a `streaming` table's rows and shows the loading overlay again, keeping its header — call before a fresh page-1 fetch on a `serverQuery` sort/search change */
 export function resetDataTableRows<T>(post: (message: any) => void, options: DataTableOptions<T>): void {
   options.rows = [];
@@ -1744,6 +2187,11 @@ export function resetDataTableRows<T>(post: (message: any) => void, options: Dat
 /** Asks the table to fire {@link DataTableHandlers.onOpenInEditor} with its current state */
 export function requestDataTableOpenInEditor(post: (message: any) => void): void {
   post({ command: `requestOpenInEditor` });
+}
+
+/** `updatable` only — opens a new row at the top of the table to type its values in; confirming it fires {@link DataTableHandlers.onRowInsert} */
+export function requestDataTableAddRow(post: (message: any) => void): void {
+  post({ command: `requestAddRow` });
 }
 
 /** `serverQuery` only — marks the rows as coming from a modified query, with `text` as tooltip */

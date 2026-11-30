@@ -56,7 +56,7 @@ export function initConfig(context: ExtensionContext) {
 
   getInstance().subscribe(context, `disconnected`, `db2i-disconnect`, async () => {
     JobManagerView.setVisible(false);
-    await JobManager.endAll(true);
+    await JobManager.reset();
     updateStatusBar();
     commands.executeCommand(`setContext`, `vscode-db2i:${osDetail?.getVersion()}`, false);
 
