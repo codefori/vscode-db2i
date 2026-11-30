@@ -199,6 +199,7 @@ export class JobManagerView implements TreeDataProvider<any> {
             const input = await vscode.window.showInputBox({
               title: `Set SQL codes to exclude from SELF`,
               prompt: `Enter a comma-separated list of up to 32 SQLCODE values to exclude (e.g. -204, -501)`,
+              placeHolder: `SQLCODE values to exclude`,
               value: currentExcludesString,
               validateInput: (value) => {
                 if (!value.trim()) {
