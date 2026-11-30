@@ -1,3 +1,4 @@
+import { CLMessage } from "@ibm/mapepire-js";
 import * as vscode from "vscode";
 import { JobManager } from "../../config";
 import Statement from "../../database/statement";
@@ -65,11 +66,13 @@ function buildSubmitCommand(statement: string, afterCreate?: AfterIndexCreation)
 const QUALIFIED_JOB_NAME = /(\d{6}\/[\w$#@.]{1,10}\/[\w$#@.]{1,10})/;
 
 /** Qualified name of the submitted job, from its CPC1221 message */
-async function submittedJobName(output: any[]): Promise<string | undefined> {
-  for (const row of output) {
-    const text = Object.values(row ?? {})
-      .find((value): value is string => typeof value === `string` && value.includes(SUBMITTED_JOB_NAME) && QUALIFIED_JOB_NAME.test(value));
-    if (text) return text.match(QUALIFIED_JOB_NAME)![1];
+async function submittedJobName(output: CLMessage[]): Promise<string | undefined> {
+  const sbmJobMessage = output.find(m => m.id === "CPC1221" && m.text.includes(SUBMITTED_JOB_NAME));
+  if (sbmJobMessage) {
+    const jobName = sbmJobMessage.text.match(QUALIFIED_JOB_NAME)?.[1];
+    if (jobName) {
+      return jobName;
+    }
   }
 
   // Otherwise, from the job log of the SQL job
@@ -172,8 +175,11 @@ async function submitIndexCreation(statement: string, name: string, table: strin
     jobName = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: `Submitting job to create index ${name}...` },
       async () => {
-        const result = await JobManager.runSQLVerbose<any>(buildSubmitCommand(statement, afterCreate), { isClCommand: true });
-        return submittedJobName(result.data ?? []);
+        const result = await JobManager.runCL(buildSubmitCommand(statement, afterCreate));
+        if (result.success) {
+          return submittedJobName(result.data ?? []);
+        }
+        throw new Error(`Failed to submit index creation job: ${result.error}`);
       }
     );
   } catch (e: any) {

@@ -1,4 +1,5 @@
 
+import { SemanticVersion } from "@halcyontech/vscode-ibmi-types";
 import { SQLJob } from "@ibm/mapepire-js";
 import { Query } from "@ibm/mapepire-js/dist/src/query";
 import { JDBCOptions, QueryOptions, QueryResult } from "@ibm/mapepire-js/dist/src/types";
@@ -23,6 +24,7 @@ export class SQLJobManager {
   private readonly jobs: JobInfo[] = [];
   selectedJob: number = NO_SELECTED_JOB;
   private creatingJobs: number = 0;
+  private noRCCLsupport?: boolean;
 
   constructor() { }
 
@@ -44,13 +46,31 @@ export class SQLJobManager {
       }
 
       if (!options.libraries) {
-        options.libraries = [config.currentLibrary, ...config.libraryList.filter((item) => item != config.currentLibrary)];
+        const libraries = new Set<string>(config.libraryList);
+        if (config.currentLibrary) {
+          libraries.delete(config.currentLibrary);
+          options.libraries = [config.currentLibrary, ...libraries];
+        }
+        else {
+          options.libraries = [...libraries];
+        }
       }
     }
 
     try {
       this.creatingJobs += 1;
       const newJob = extendSQLJob(await mapepire.newJob(connection, { jdbc: options }));
+      if (config.mapepireUseServer && this.noRCCLsupport === undefined) {
+        //check once if rccl is supported (Mapepire version >= 2.5.x)
+        const parts = (await newJob.getVersion()).version.split('.').map(s => Number(s));
+        const version: SemanticVersion = {
+          major: parts[0],
+          minor: parts[1],
+          patch: parts[2]
+        };
+        this.noRCCLsupport = version.major < 2 || (version.major == 2 && version.minor < 5);
+      }
+
 
       if (osDetail) {
         const features = osDetail.getFeatures();
@@ -97,6 +117,11 @@ export class SQLJobManager {
     this.selectedJob = NO_SELECTED_JOB;
     this.creatingJobs = 0;
     this.totalJobs = 0;
+  }
+
+  async reset() {
+    this.endAll(true);
+    delete this.noRCCLsupport;
   }
 
   async closeJobById(job: SQLJob) {
@@ -154,18 +179,7 @@ export class SQLJobManager {
   }
 
   async runSQL<T>(query: string, opts?: QueryOptions, rowsToFetch = 2147483647): Promise<T[]> {
-    // 2147483647 is NOT arbitrary. On the server side, this is processed as a Java
-    // int. This is the largest number available without overflow (Integer.MAX_VALUE)
-
-    // const s = performance.now()
-    // console.log(`Running statement: ${query.padEnd(40).substring(0, 40)}`);
-
-    const statement = await this.getPagingStatement<T>(query, opts);
-    const results = await statement.execute(rowsToFetch);
-    statement.close();
-
-    this.resetCurrentSchema(query, this.jobs[this.selectedJob].job);
-    return results.data;
+    return (await this.runSQLVerbose<T>(query, opts, rowsToFetch)).data;
   }
 
   async runSQLVerbose<T>(query: string, opts?: QueryOptions, rowsToFetch = 2147483647): Promise<QueryResult<T>> {
@@ -176,23 +190,43 @@ export class SQLJobManager {
     const results = await statement.execute(rowsToFetch);
     statement.close();
 
-    this.resetCurrentSchema(query, this.jobs[this.selectedJob].job);
+    this.resetCurrentSchema(query, await this.getSelectedJob());
     return results;
   }
 
-  async getPagingStatement<T>(query: string, opts?: QueryOptions): Promise<Query<T>> {
-    const selected = this.jobs[this.selectedJob];
-    if (selected) {
-      this.resetCurrentSchema(query, selected?.job);
-      return selected.job.query<T>(query, opts);
-    } else {
-      const hasNewJob = await askAboutNewJob();
-      if (hasNewJob) {
-        return this.getPagingStatement(query, opts);
-      } else {
-        throw new Error(`Active SQL job is required. Please spin one up in the 'SQL Job Manager' view and try again.`);
-      }
+  async runCL(command: string) {
+    const result = await (await this.getSelectedJob()).clcommand(command);
+    if (this.noRCCLsupport === true) {
+      result.data = (result.data as any[]).map(d => ({
+        id: d.MESSAGE_ID,
+        type: d.MESSAGE_TYPE,
+        severity: d.SEVERITY,
+        text: d.MESSAGE_TEXT,
+        help: d.MESSAGE_SECOND_LEVEL_TEXT,
+        time: new Date(d.MESSAGE_TIMESTAMP).getTime(),
+        messageLibrary: d.MESSAGE_LIBRARY,
+        messageFile: d.MESSAGE_FILE,
+        sendingProgram: d.FROM_PROGRAM,
+        sendingInstruction: d.FROM_INSTRUCTION,
+        receivingProgram: d.TO_PROGRAM,
+        receivingInstruction: d.TO_INSTRUCTION
+      }));
     }
+    return result;
+  }
+
+  async getPagingStatement<T>(query: string, opts?: QueryOptions): Promise<Query<T>> {
+    const selected = await this.getSelectedJob()
+    this.resetCurrentSchema(query, selected);
+    return selected.query<T>(query, opts);
+  }
+
+  async getSelectedJob() {
+    let selected = this.getSelection();
+    if (selected || await askAboutNewJob()) {
+      return this.getSelection()!.job;
+    }
+    throw new Error(`Active SQL job is required. Please spin one up in the 'SQL Job Manager' view and try again.`);
   }
 
   static getSelfDefault(): SelfValue {
