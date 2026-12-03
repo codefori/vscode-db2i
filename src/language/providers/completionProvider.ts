@@ -12,7 +12,7 @@ import { CTEReference, ClauseType, ObjectRef, StatementType } from "../sql/types
 import { localAssistIsEnabled, remoteAssistIsEnabled, useSystemNames } from "./logic/available";
 import { DbCache } from "./logic/cache";
 import { getCallableParameters, isCallableType } from "./logic/callable";
-import { createCompletionItem, getParmAttributes, prepareParamType } from "./logic/completion";
+import { createCompletionItem, getParmAttributes, prepareParamType, withParentheses } from "./logic/completion";
 import { getSqlDocument } from "./logic/parse";
 
 export interface CompletionType {
@@ -606,6 +606,15 @@ export const completionProvider = languages.registerCompletionItemProvider(
 
         if (remoteAssistIsEnabled(false) && currentStatement) {
           allItems.push(...await getCompletionItems(trigger, currentStatement, offset))
+        }
+
+        const wordEnd = document.getWordRangeAtPosition(position)?.end || position;
+        const followedByParen = document.lineAt(position.line).text.substring(wordEnd.character).trimStart().startsWith(`(`);
+
+        if (!followedByParen) {
+          allItems
+            .filter(item => item.kind === CompletionItemKind.Method || item.kind === CompletionItemKind.Function)
+            .forEach(withParentheses);
         }
 
         return allItems;
