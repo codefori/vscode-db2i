@@ -1859,7 +1859,7 @@
         },
         {
           "command": "vscode-db2i.jobManager.editSelfExcludes",
-          "when": "view == jobManager && viewItem == sqlJob && vscode-db2i:7.6",
+          "when": "view == jobManager && viewItem == sqlJob && (vscode-db2i:7.5 || vscode-db2i:7.6)",
           "group": "self@3"
         },
         {
