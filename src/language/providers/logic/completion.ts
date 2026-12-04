@@ -1,4 +1,4 @@
-import { CompletionItemKind, CompletionItem } from "vscode";
+import { CompletionItemKind, CompletionItem, SnippetString } from "vscode";
 import { SQLParm, TableColumn } from "../../../types";
 
 export function createCompletionItem(
@@ -12,6 +12,14 @@ export function createCompletionItem(
   item.detail = detail;
   item.documentation = documentation;
   item.sortText = sortText;
+  return item;
+}
+
+// Inserts `name()` with the cursor between the parentheses and opens parameter hints
+export function withParentheses(item: CompletionItem): CompletionItem {
+  const name = typeof item.label === `string` ? item.label : item.label.label;
+  item.insertText = new SnippetString(`${name.replace(/[$}\\]/g, `\\$&`)}($0)`);
+  item.command = { title: `Trigger parameter hints`, command: `editor.action.triggerParameterHints` };
   return item;
 }
 
