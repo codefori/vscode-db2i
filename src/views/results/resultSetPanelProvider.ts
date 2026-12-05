@@ -36,7 +36,7 @@ import {
 import { updateStatusBar } from "../jobManager/statusBar";
 import { resultColumnDetails } from "./columnDetails";
 import { statementDone } from "./editorUi";
-import { EXPORT_FORMATS, ExportFormat, ExportTable, openResultsAs } from "./export";
+import { EXPORT_FORMATS, ExportFormat, ExportTable, openResultsAs, saveResultsAsExcel } from "./export";
 import * as html from "./html";
 import { describeParameters, inlineParameters } from "./parameterInfo";
 import { RESULT_ROW_ACTIONS, buildDeleteStatement } from "./rowChanges";
@@ -326,13 +326,21 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
   }
 
   async exportResults(format: ExportFormat) {
-    const table = await this.getRowsToExport(format);
+    const table = await this.getRowsToExport(EXPORT_FORMATS[format].label);
     if (table) {
       await openResultsAs(format, table);
     }
   }
 
-  private async getRowsToExport(format: ExportFormat): Promise<ExportTable | undefined> {
+  async exportToExcel() {
+    const title = this.tableSession?.title ?? this.session?.options.title ?? this.session?.options.ref?.object.name;
+    const table = await this.getRowsToExport(`Excel`);
+    if (table) {
+      await saveResultsAsExcel(table, title);
+    }
+  }
+
+  private async getRowsToExport(formatLabel: string): Promise<ExportTable | undefined> {
     const session = this.session;
     const tableSession = this.tableSession;
     const dtOptions = session?.dtOptions ?? tableSession?.options;
@@ -347,7 +355,7 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
       const choice = await window.showQuickPick([
         { label: `All rows`, detail: `Retrieves the remaining rows first`, allRows: true },
         { label: `Loaded rows only`, detail: `${loaded} row${loaded === 1 ? `` : `s`}`, allRows: false },
-      ], { title: `Export as ${EXPORT_FORMATS[format].label}`, prompt: `Not all rows have been retrieved yet. Which rows would you like to export?` });
+      ], { title: `Export as ${formatLabel}`, prompt: `Not all rows have been retrieved yet. Which rows would you like to export?` });
 
       if (!choice || (choice.allRows && !await this.retrieveAllRows(session))) return;
     }

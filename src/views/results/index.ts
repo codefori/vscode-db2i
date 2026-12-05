@@ -10,7 +10,7 @@ import Document from "../../language/sql/document";
 import Statement from "../../language/sql/statement";
 import { ObjectRef, ParsedEmbeddedStatement, StatementGroup, StatementType } from "../../language/sql/types";
 import { VisualExplainData } from "../../types";
-import { DataTableHandlers, DataTableOptions, runDataTableRowAction } from "../html/dataTable";
+import { DataTableHandlers, DataTableOptions, copyDataTableSelection, runDataTableRowAction } from "../html/dataTable";
 import { updateStatusBar } from "../jobManager/statusBar";
 import { getLiteralsFromStatement, getPriorBindableStatement, hasParameters, promptForParameterValues } from "./binding";
 import { queryResultToRpgDs, queryResultToUdtf } from "./codegen";
@@ -180,9 +180,15 @@ export function initialise(context: vscode.ExtensionContext) {
       vscode.commands.registerCommand(`vscode-db2i.resultset.export.${format}`, (resource?: vscode.Uri) => resultSetTarget(resource)?.exportResults(format))
     ),
 
+    vscode.commands.registerCommand(`vscode-db2i.resultset.export.xlsx`, (resource?: vscode.Uri) => resultSetTarget(resource)?.exportToExcel()),
+
     vscode.commands.registerCommand(`vscode-db2i.resultset.moveToEditor`, () => resultSetProvider.moveToEditor()),
 
     vscode.commands.registerCommand(`vscode-db2i.resultset.deleteRow`, (context) => runDataTableRowAction(RESULT_ROW_ACTIONS.delete, context)),
+
+    vscode.commands.registerCommand(`vscode-db2i.resultset.copyCells`, () => copyDataTableSelection(false)),
+
+    vscode.commands.registerCommand(`vscode-db2i.resultset.copyCellsWithHeaders`, () => copyDataTableSelection(true)),
 
     vscode.commands.registerCommand(`vscode-db2i.resultset.addRow`, (resource?: vscode.Uri) => resultSetTarget(resource)?.addRow()),
 

@@ -1,5 +1,7 @@
-import { window, workspace } from "vscode";
+import { homedir } from "os";
+import { QuickPickItem, Uri, commands, env, window, workspace } from "vscode";
 import Configuration from "../../configuration";
+import { toXlsx } from "./excel";
 
 export type ExportFormat = `csv` | `json` | `md` | `sql`;
 
@@ -58,6 +60,108 @@ function formatWithSettings(format: ExportFormat, table: ExportTable): string {
 export async function openResultsAs(format: ExportFormat, table: ExportTable) {
   const document = await workspace.openTextDocument({ language: EXPORT_FORMATS[format].language, content: formatWithSettings(format, table) });
   await window.showTextDocument(document);
+}
+
+/** Header rows picked for the last Excel export, offered again next time */
+let lastExcelHeaders: { includeNames: boolean; includeDescriptions: boolean } | undefined;
+let lastExcelFolder: Uri | undefined;
+
+type ExcelHeaderItem = QuickPickItem & { id: `names` | `descriptions` };
+
+/**
+ * Multi-select of the header rows. Quick pick items cannot be disabled, so when there are no
+ * descriptions their item stays visible with the reason, but checking it is undone right away.
+ */
+function pickExcelHeaders(columns: string[], hasDescriptions: boolean, previous: { includeNames: boolean; includeDescriptions: boolean }): Promise<readonly ExcelHeaderItem[] | undefined> {
+  return new Promise(resolve => {
+    const names: ExcelHeaderItem = { id: `names`, label: `Column names`, description: `e.g. ${columns.slice(0, 3).join(`, `)}` };
+    const descriptions: ExcelHeaderItem = hasDescriptions
+      ? { id: `descriptions`, label: `Column descriptions`, description: `the column labels (headings)` }
+      : {
+        id: `descriptions`,
+        label: `$(circle-slash) Column descriptions`,
+        description: `not available`,
+        detail: `This result set has no column descriptions. 'Extended metadata' must be set to true in the JDBC configuration.`,
+      };
+
+    const quickPick = window.createQuickPick<ExcelHeaderItem>();
+    quickPick.title = `Export as Excel`;
+    quickPick.placeholder = `Header rows to include above the data (none selected exports the data only)`;
+    quickPick.canSelectMany = true;
+    quickPick.ignoreFocusOut = true;
+    quickPick.items = [names, descriptions];
+    quickPick.selectedItems = [
+      ...(previous.includeNames ? [names] : []),
+      ...(hasDescriptions && previous.includeDescriptions ? [descriptions] : []),
+    ];
+
+    let accepted: readonly ExcelHeaderItem[] | undefined;
+    quickPick.onDidChangeSelection(selection => {
+      if (!hasDescriptions && selection.includes(descriptions)) {
+        quickPick.selectedItems = selection.filter(item => item !== descriptions);
+      }
+    });
+    quickPick.onDidAccept(() => {
+      accepted = quickPick.selectedItems;
+      quickPick.hide();
+    });
+    quickPick.onDidHide(() => {
+      quickPick.dispose();
+      resolve(accepted);
+    });
+    quickPick.show();
+  });
+}
+
+/** Asks which header rows to include and where to save, then writes the rows to an .xlsx file */
+export async function saveResultsAsExcel(table: ExportTable, title?: string) {
+  // Labels equal to the names (no extended metadata, or no LABEL ON) would only repeat the name row
+  const hasDescriptions = table.labels?.some((label, i) => label?.trim() && label.replace(/\s+/g, ` `).trim() !== table.columns[i]) ?? false;
+  const previous = lastExcelHeaders ?? { includeNames: true, includeDescriptions: true };
+
+  const picked = await pickExcelHeaders(table.columns, hasDescriptions, previous);
+  if (!picked) return;
+
+  const headers = {
+    includeNames: picked.some(item => item.id === `names`),
+    includeDescriptions: hasDescriptions && picked.some(item => item.id === `descriptions`),
+  };
+  // Without descriptions there was no choice to make, so the earlier one is kept
+  lastExcelHeaders = { includeNames: headers.includeNames, includeDescriptions: hasDescriptions ? headers.includeDescriptions : previous.includeDescriptions };
+
+  const fileName = `${(title || `results`).replace(/[\\/:*?"<>|\s]+/g, `_`).replace(/^_+|_+$/g, ``).substring(0, 100) || `results`}.xlsx`;
+  const folder = lastExcelFolder ?? workspace.workspaceFolders?.[0]?.uri ?? Uri.file(homedir());
+  const target = await window.showSaveDialog({
+    title: `Export as Excel`,
+    defaultUri: Uri.joinPath(folder, fileName),
+    filters: { 'Excel Workbook': [`xlsx`] },
+    saveLabel: `Export`,
+  });
+  if (!target) return;
+  lastExcelFolder = Uri.joinPath(target, `..`);
+
+  let content: Uint8Array;
+  try {
+    content = toXlsx(table, { ...headers, sheetName: title });
+  } catch (e: any) {
+    window.showErrorMessage(`Could not create the Excel file: ${e.message}`);
+    return;
+  }
+
+  try {
+    await workspace.fs.writeFile(target, content);
+  } catch (e: any) {
+    window.showErrorMessage(`Could not write ${target.fsPath}: ${e.message}`);
+    return;
+  }
+
+  const rowCount = table.rows.length;
+  const choice = await window.showInformationMessage(`Exported ${rowCount} row${rowCount === 1 ? `` : `s`} to ${target.fsPath}.`, `Open`, `Reveal in File Explorer`);
+  if (choice === `Open`) {
+    await env.openExternal(target);
+  } else if (choice === `Reveal in File Explorer`) {
+    await commands.executeCommand(`revealFileInOS`, target);
+  }
 }
 
 const isNull = (value: unknown) => value === null || value === undefined;
