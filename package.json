@@ -895,6 +895,16 @@
         "icon": "$(lock)"
       },
       {
+        "command": "vscode-db2i.resultset.copyCells",
+        "title": "Copy",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.resultset.copyCellsWithHeaders",
+        "title": "Copy with Headers",
+        "category": "Db2 for i"
+      },
+      {
         "command": "vscode-db2i.dove.close",
         "title": "Close",
         "category": "Db2 for i",
@@ -1356,6 +1366,14 @@
         },
         {
           "command": "vscode-db2i.resultset.exitEditMode",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.resultset.copyCells",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.resultset.copyCellsWithHeaders",
           "when": "never"
         },
         {
@@ -1938,6 +1956,16 @@
           "command": "vscode-db2i.advisedIndexes.remove",
           "when": "webviewSection == dtRow && dtAction_advisedRemove",
           "group": "9_destructive@1"
+        },
+        {
+          "command": "vscode-db2i.resultset.copyCells",
+          "when": "dtCells",
+          "group": "1_copy@1"
+        },
+        {
+          "command": "vscode-db2i.resultset.copyCellsWithHeaders",
+          "when": "dtCells",
+          "group": "1_copy@2"
         },
         {
           "command": "vscode-db2i.resultset.deleteRow",

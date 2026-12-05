@@ -548,6 +548,15 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
     .dt-row.even > .dt-c { background-color: var(--dt-zebra-even); }
     .dt-row:hover > .dt-c { background-color: var(--vscode-list-hoverBackground); }
 
+    /* Selected cells (click, drag, Shift+click, Ctrl+click, Ctrl+A), copied with Ctrl+C */
+    #grid > .dt-row > .dt-c.dt-sel,
+    #grid.dt-all-selected > .dt-row:not(.dt-draft) > .dt-c:not(.dt-filler) {
+      background-color: var(--vscode-editor-selectionBackground);
+      color: var(--vscode-editor-selectionForeground, inherit);
+    }
+    /* While a drag spans several cells it selects cells, not text */
+    #grid.dt-selecting { user-select: none; }
+
     /* Pretty-printed JSON values keep their indentation, like the results grid */
     .dt-json { display: block; white-space: pre; }
     .dt-c:has(.dt-json) { max-width: none; }
@@ -756,7 +765,7 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
   ${model.updatable ? /*html*/ `<div id="dtUpdateMessage" aria-live="polite"></div>` : ``}
   <dl id="dtHeaderHover" role="tooltip" hidden></dl>
   <div id="gridScroll">
-    <div id="grid"></div>
+    <div id="grid" data-vscode-context='{"dtCells": true, "preventDefaultContextMenuItems": true}'></div>
     <div id="empty">${escapeHtml(model.emptyMessage)}</div>
     <div id="dtMessage"></div>
     <div id="dtSentinel" style="height:1px;"></div>
@@ -813,6 +822,8 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
     let handleInsertResponse = function (id, success) {};
     let discardDraftRow = function () {};
     let openDraftRow = function () {};
+    let clearCellSelection = function () {};
+    let paintCellSelection = function () {};
 
     const el = (id) => document.getElementById(id);
     const grid = el("grid");
@@ -855,6 +866,8 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
         Array.from(rowEl.children).forEach((cell) => { if (cell.dataset.c !== undefined) cells[Number(cell.dataset.c)] = cell; });
         appendInColumnOrder(rowEl, cells, rowEl.querySelector(":scope > .dt-filler"));
       });
+      // A selected range spans the columns between its corners as they are now shown
+      paintCellSelection();
     }
 
     function headerCellCount() {
@@ -1182,6 +1195,7 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
 
     // ----- rendering (static tables: full rebuild per search/sort/page) ---
     function render() {
+      clearCellSelection();
       computeView();
       if (state.page > pageCount()) state.page = pageCount();
 
@@ -1327,6 +1341,7 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
     // Drops rows on screen and shows the loading overlay again, keeping the built header.
     function resetStreamingRows() {
       discardDraftRow();
+      clearCellSelection();
       const headerCount = headerCellCount();
       while (grid.children.length > headerCount) grid.removeChild(grid.lastChild);
       MODEL.rows = [];
@@ -1387,6 +1402,8 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
     function removeStreamingRow(index) {
       const rowEls = grid.querySelectorAll(":scope > .dt-row:not(.dt-draft)");
       if (!rowEls[index]) return;
+      // The rows after it are renumbered
+      clearCellSelection();
       rowEls[index].remove();
       MODEL.rows.splice(index, 1);
       state.zebraCount = MODEL.rows.length;
@@ -1553,6 +1570,8 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
       };
 
       grid.addEventListener("click", (e) => {
+        // Shift+click and Ctrl+click select cells instead
+        if (e.shiftKey || e.ctrlKey || e.metaKey) return;
         // Resolve from the cell: an empty value leaves nothing of .dt-hoverable to click on
         const cellDiv = e.target.closest(".dt-c");
         if (!cellDiv) return;
@@ -1935,6 +1954,256 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
       });
     })();
 
+    // ----- cell selection and copy ----------------------------------
+    // Click selects a cell, a drag or Shift+click a block, Ctrl/Cmd+click adds or removes a cell,
+    // Ctrl/Cmd+A selects every shown cell. Ctrl/Cmd+C copies them as tab-separated text, which
+    // spreadsheets paste into cells. Text selected inside one cell is still copied as text.
+    const cellSelection = (function setupCellSelection() {
+      const IGNORED = "button, a, input, textarea, select, [contenteditable='true']";
+      // "i:c" keys (row index : column index) of cells added with Ctrl+click
+      const committed = new Set();
+      // Block being picked, between two corner cells. Kept as cells, so it follows moved columns.
+      let active = null;
+      let allSelected = false;
+      let dragging = false;
+
+      function cellOf(target) {
+        if (!(target instanceof Element) || target.closest(IGNORED)) return null;
+        const cell = target.closest(".dt-c");
+        if (!cell || cell.classList.contains("dt-filler") || cell.dataset.c === undefined) return null;
+        const rowEl = cell.parentElement;
+        if (!rowEl || !rowEl.classList.contains("dt-row") || rowEl.classList.contains("dt-draft")) return null;
+        return { i: Number(rowEl.dataset.i), c: Number(cell.dataset.c) };
+      }
+
+      const keyOf = (cell) => cell.i + ":" + cell.c;
+      const sameCell = (a, b) => a.i === b.i && a.c === b.c;
+
+      function shownRows() {
+        return Array.from(grid.querySelectorAll(":scope > .dt-row:not(.dt-draft)"));
+      }
+
+      function hasSelection() {
+        return allSelected || committed.size > 0 || active !== null;
+      }
+
+      function hasTextSelection() {
+        const selection = window.getSelection();
+        return !!selection && !selection.isCollapsed && selection.toString() !== "";
+      }
+
+      function isTyping() {
+        const focused = document.activeElement;
+        if (!focused || focused === document.body) return false;
+        return focused.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(focused.tagName) || focused.tagName.startsWith("VSCODE-");
+      }
+
+      function blockKeys(range, rows) {
+        const positions = new Map(rows.map((rowEl, p) => [Number(rowEl.dataset.i), p]));
+        const r1 = positions.get(range.anchor.i);
+        const r2 = positions.get(range.focus.i);
+        const c1 = columnOrder.indexOf(range.anchor.c);
+        const c2 = columnOrder.indexOf(range.focus.c);
+        if (r1 === undefined || r2 === undefined || c1 < 0 || c2 < 0) return [];
+        const keys = [];
+        for (let p = Math.min(r1, r2); p <= Math.max(r1, r2); p++) {
+          for (let q = Math.min(c1, c2); q <= Math.max(c1, c2); q++) keys.push(rows[p].dataset.i + ":" + columnOrder[q]);
+        }
+        return keys;
+      }
+
+      function selectedKeys(rows) {
+        const keys = new Set(committed);
+        if (active) blockKeys(active, rows).forEach((key) => keys.add(key));
+        return keys;
+      }
+
+      function isSelected(cell) {
+        return allSelected || selectedKeys(shownRows()).has(keyOf(cell));
+      }
+
+      function paint() {
+        grid.querySelectorAll(":scope > .dt-row > .dt-sel").forEach((node) => node.classList.remove("dt-sel"));
+        grid.classList.toggle("dt-all-selected", allSelected);
+        if (allSelected || (!active && committed.size === 0)) return;
+
+        const rows = shownRows();
+        const rowsByIndex = new Map(rows.map((rowEl) => [rowEl.dataset.i, rowEl]));
+        selectedKeys(rows).forEach((key) => {
+          const [i, c] = key.split(":");
+          const cell = rowsByIndex.get(i)?.querySelector(':scope > [data-c="' + c + '"]');
+          if (cell) cell.classList.add("dt-sel");
+        });
+      }
+
+      function clear() {
+        committed.clear();
+        active = null;
+        allSelected = false;
+        dragging = false;
+        grid.classList.remove("dt-selecting");
+        paint();
+      }
+
+      function selectOnly(cell) {
+        committed.clear();
+        allSelected = false;
+        active = { anchor: cell, focus: cell };
+      }
+
+      // Values are quoted like CSV when they hold a tab, line break or quote, which spreadsheets understand on paste
+      function tsvValue(value) {
+        const text = value === null || value === undefined ? "" : String(value);
+        return /[\\t\\n\\r"]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+      }
+
+      /** The selected cells as lines of tab-separated values: the rows and columns holding a selected cell, in the order shown */
+      function selectionText(withHeaders) {
+        const rows = shownRows();
+        let columns;
+        let lines;
+        if (allSelected) {
+          columns = columnOrder.slice();
+          lines = rows.map((rowEl) => ({ rowEl, cells: null }));
+        } else {
+          const perRow = new Map();
+          const selectedColumns = new Set();
+          selectedKeys(rows).forEach((key) => {
+            const [i, c] = key.split(":").map(Number);
+            selectedColumns.add(c);
+            if (!perRow.has(i)) perRow.set(i, new Set());
+            perRow.get(i).add(c);
+          });
+          columns = columnOrder.filter((c) => selectedColumns.has(c));
+          lines = rows.filter((rowEl) => perRow.has(Number(rowEl.dataset.i))).map((rowEl) => ({ rowEl, cells: perRow.get(Number(rowEl.dataset.i)) }));
+        }
+        if (!lines.length || !columns.length) return null;
+
+        const wireRows = new Map(MODEL.rows.map((row) => [row.i, row]));
+        let count = 0;
+        const text = lines.map(({ rowEl, cells }) => {
+          const wireRow = wireRows.get(Number(rowEl.dataset.i));
+          return columns.map((c) => {
+            if (cells && !cells.has(c)) return "";
+            count++;
+            return tsvValue(wireRow ? wireRow.k[c] : "");
+          }).join("\\t");
+        });
+        if (withHeaders) {
+          text.unshift(columns.map((c) => tsvValue((MODEL.columns[c]?.title ?? "").replace(/\\s*\\n\\s*/g, " "))).join("\\t"));
+        }
+        return { text: text.join("\\n"), count };
+      }
+
+      function copy(withHeaders) {
+        if (!withHeaders && hasTextSelection()) {
+          vscode.postMessage({ command: "copyText", text: window.getSelection().toString() });
+          return;
+        }
+        const result = selectionText(withHeaders);
+        if (result) vscode.postMessage({ command: "copyText", text: result.text, cells: result.count });
+      }
+
+      grid.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        const cell = cellOf(e.target);
+        if (!cell) return;
+
+        if (e.shiftKey && active) {
+          // Extends the block instead of selecting text
+          e.preventDefault();
+          allSelected = false;
+          active.focus = cell;
+        } else if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          if (allSelected) {
+            shownRows().forEach((rowEl) => columnOrder.forEach((c) => committed.add(rowEl.dataset.i + ":" + c)));
+            allSelected = false;
+          }
+          if (active) blockKeys(active, shownRows()).forEach((key) => committed.add(key));
+          active = null;
+          if (committed.has(keyOf(cell))) {
+            committed.delete(keyOf(cell));
+          } else {
+            active = { anchor: cell, focus: cell };
+            dragging = true;
+          }
+        } else {
+          selectOnly(cell);
+          dragging = true;
+        }
+        paint();
+      });
+
+      document.addEventListener("mousemove", (e) => {
+        if (!dragging) return;
+        if ((e.buttons & 1) === 0) {
+          dragging = false;
+          grid.classList.remove("dt-selecting");
+          return;
+        }
+        const cell = cellOf(e.target);
+        if (!cell || !active || sameCell(cell, active.focus)) return;
+        active.focus = cell;
+        if (!sameCell(cell, active.anchor)) {
+          // Past its first cell, a drag selects cells
+          grid.classList.add("dt-selecting");
+          window.getSelection()?.removeAllRanges();
+        }
+        paint();
+      });
+
+      document.addEventListener("mouseup", () => {
+        dragging = false;
+        grid.classList.remove("dt-selecting");
+      });
+
+      grid.addEventListener("contextmenu", (e) => {
+        // Like a spreadsheet, a right-click outside the selection selects the cell under the pointer
+        const cell = cellOf(e.target);
+        if (cell && !hasTextSelection() && !isSelected(cell)) {
+          selectOnly(cell);
+          paint();
+        }
+        // The menu's Copy commands are sent to the table last right-clicked
+        vscode.postMessage({ command: "contextMenu" });
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (isTyping()) return;
+        const modifier = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
+        const key = e.key.toLowerCase();
+        if (modifier && key === "a") {
+          if (!shownRows().length) return;
+          e.preventDefault();
+          committed.clear();
+          active = null;
+          allSelected = true;
+          window.getSelection()?.removeAllRanges();
+          paint();
+        } else if (modifier && key === "c") {
+          if (!hasSelection() || hasTextSelection()) return;
+          e.preventDefault();
+          copy(false);
+        } else if (e.key === "Escape" && hasSelection()) {
+          clear();
+        }
+      });
+
+      // Edit > Copy, or VS Code's copy command run on the webview
+      document.addEventListener("copy", (e) => {
+        if (isTyping() || !hasSelection() || hasTextSelection() || !e.clipboardData) return;
+        const result = selectionText(false);
+        if (!result) return;
+        e.clipboardData.setData("text/plain", result.text);
+        e.preventDefault();
+      });
+
+      clearCellSelection = clear;
+      paintCellSelection = paint;
+      return { copy };
+    })();
+
     // ----- messages from the extension ----------------------------
     window.addEventListener("message", (event) => {
       const data = event.data || {};
@@ -1995,6 +2264,9 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
         case "requestAddRow":
           openDraftRow();
           break;
+        case "copySelection":
+          cellSelection.copy(data.withHeaders === true);
+          break;
         case "setQueryModification":
           setModification(data.text);
           break;
@@ -2027,6 +2299,17 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
   </script>
 </body>
 </html>`;
+}
+
+/** The table last right-clicked: webview context menu commands get no handle on the webview they were opened in */
+let lastContextMenuTable: ((message: any) => void) | undefined;
+
+/**
+ * Copies the selected cells of the table last right-clicked, as tab-separated values.
+ * Contribute it to `webview/context` with `when: dtCells`.
+ */
+export function copyDataTableSelection(withHeaders: boolean): void {
+  lastContextMenuTable?.({ command: `copySelection`, withHeaders });
 }
 
 /**
@@ -2083,6 +2366,18 @@ export async function handleDataTableMessage<T>(
     }
     case `searchChange`: {
       await handlers.onSearchChange?.({ query: message.query ?? `` });
+      return true;
+    }
+    case `contextMenu`: {
+      lastContextMenuTable = post;
+      return true;
+    }
+    case `copyText`: {
+      if (typeof message.text === `string`) {
+        await vscode.env.clipboard.writeText(message.text);
+        const cells = typeof message.cells === `number` ? message.cells : undefined;
+        vscode.window.setStatusBarMessage(cells === undefined ? `Copied to clipboard` : `Copied ${cells} cell${cells === 1 ? `` : `s`} to clipboard`, 3000);
+      }
       return true;
     }
     case `rowAction`: {

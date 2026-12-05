@@ -243,6 +243,16 @@
         "title": "Exit Edit Mode",
         "category": "Db2 for i",
         "icon": "$(lock)"
+      },
+      {
+        "command": "vscode-db2i.resultset.copyCells",
+        "title": "Copy",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.resultset.copyCellsWithHeaders",
+        "title": "Copy with Headers",
+        "category": "Db2 for i"
       }
     ],
     "submenus": [
@@ -287,9 +297,27 @@
         {
           "command": "vscode-db2i.resultset.exitEditMode",
           "when": "never"
+        },
+        {
+          "command": "vscode-db2i.resultset.copyCells",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.resultset.copyCellsWithHeaders",
+          "when": "never"
         }
       ],
       "webview/context": [
+        {
+          "command": "vscode-db2i.resultset.copyCells",
+          "when": "dtCells",
+          "group": "1_copy@1"
+        },
+        {
+          "command": "vscode-db2i.resultset.copyCellsWithHeaders",
+          "when": "dtCells",
+          "group": "1_copy@2"
+        },
         {
           "command": "vscode-db2i.resultset.deleteRow",
           "when": "webviewSection == dtRow && dtAction_resultDeleteRow",
