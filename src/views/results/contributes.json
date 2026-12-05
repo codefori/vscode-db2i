@@ -196,6 +196,11 @@
         "category": "Db2 for i"
       },
       {
+        "command": "vscode-db2i.resultset.export.xlsx",
+        "title": "Export as Excel",
+        "category": "Db2 for i"
+      },
+      {
         "command": "vscode-db2i.resultset.export.json",
         "title": "Export as JSON",
         "category": "Db2 for i"
@@ -401,16 +406,20 @@
           "group": "navigation@0"
         },
         {
-          "command": "vscode-db2i.resultset.export.json",
+          "command": "vscode-db2i.resultset.export.xlsx",
           "group": "navigation@1"
         },
         {
-          "command": "vscode-db2i.resultset.export.md",
+          "command": "vscode-db2i.resultset.export.json",
           "group": "navigation@2"
         },
         {
-          "command": "vscode-db2i.resultset.export.sql",
+          "command": "vscode-db2i.resultset.export.md",
           "group": "navigation@3"
+        },
+        {
+          "command": "vscode-db2i.resultset.export.sql",
+          "group": "navigation@4"
         }
       ],
       "view/title": [

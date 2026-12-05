@@ -180,6 +180,8 @@ export function initialise(context: vscode.ExtensionContext) {
       vscode.commands.registerCommand(`vscode-db2i.resultset.export.${format}`, (resource?: vscode.Uri) => resultSetTarget(resource)?.exportResults(format))
     ),
 
+    vscode.commands.registerCommand(`vscode-db2i.resultset.export.xlsx`, (resource?: vscode.Uri) => resultSetTarget(resource)?.exportToExcel()),
+
     vscode.commands.registerCommand(`vscode-db2i.resultset.moveToEditor`, () => resultSetProvider.moveToEditor()),
 
     vscode.commands.registerCommand(`vscode-db2i.resultset.deleteRow`, (context) => runDataTableRowAction(RESULT_ROW_ACTIONS.delete, context)),
