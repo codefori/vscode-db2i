@@ -134,6 +134,11 @@ export class JobManagerView implements TreeDataProvider<any> {
         const id = node ? node.label as string : undefined;
         let selected = id ? JobManager.getJob(id) : JobManager.getSelection();
         if (selected) {
+          if (selected.job.options.access === `read only`) {
+            vscode.window.showErrorMessage(`Cannot edit SELF codes for a read only job.`);
+            return;
+          }
+
           try {
             const currentSelfCodes: SelfValue = selected.job.getSelfCode();
             const selfCodeItems: SelfCodesQuickPickItem[] = selfCodesMap.map(
@@ -193,6 +198,11 @@ export class JobManagerView implements TreeDataProvider<any> {
         const id = node ? node.label as string : undefined;
         let selected = id ? JobManager.getJob(id) : JobManager.getSelection();
         if (selected) {
+          if (selected.job.options.access === `read only`) {
+            vscode.window.showErrorMessage(`Cannot edit SELF excludes for a read only job.`);
+            return;
+          }
+
           try {
             const currentExcludes = selected.job.getSelfExcludes();
             const currentExcludesString = currentExcludes.join(`, `);

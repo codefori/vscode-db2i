@@ -47,6 +47,10 @@ export function extendSQLJob(job: SQLJob) {
   wrappedJob.getNaming = () => wrappedJob.options.naming;
 
   wrappedJob.setSelfState = async (code: SelfValue, excludes?: number[]) => {
+    if(wrappedJob.options.access === 'read only') {
+      return;
+    }
+
     if (excludes !== undefined) {
       wrappedJob.selfExcludes = excludes;
     }
