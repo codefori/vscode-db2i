@@ -257,7 +257,7 @@ export const JobsSuite: TestSuite = {
 
       assert.ok(!(await newJob.getSearchSchemas()).includes(`SYSTOOLS`));
 
-      await newJob.query(`ADDLIBLE SYSTOOLS`, {isClCommand: true}).execute();
+      await newJob.clcommand(`ADDLIBLE SYSTOOLS`);
       assert.ok((await newJob.getSearchSchemas()).includes(`SYSTOOLS`));
 
       await newJob.query(`CALL QSYS2.QCMDEXC('RMVLIBLE SYSTOOLS')`).execute();

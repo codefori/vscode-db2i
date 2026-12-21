@@ -50,7 +50,7 @@ export function extendSQLJob(job: SQLJob) {
     const statement: Query<T> = baseQuery.call(wrappedJob, sql, opts);
 
     const changesSchema = CHANGES_CURRENT_SCHEMA.test(sql);
-    const changesLibraryList = opts?.isClCommand === true || MAY_CHANGE_LIBRARY_LIST.test(sql);
+    const changesLibraryList = MAY_CHANGE_LIBRARY_LIST.test(sql);
     const changesPath = CHANGES_CURRENT_PATH.test(sql);
 
     if (changesSchema || changesLibraryList || changesPath) {
@@ -67,6 +67,16 @@ export function extendSQLJob(job: SQLJob) {
     }
 
     return statement;
+  }
+
+  // CL commands do not go through query, and any of them can change the job library list
+  const baseClCommand = wrappedJob.clcommand;
+  wrappedJob.clcommand = async (command: string) => {
+    try {
+      return await baseClCommand.call(wrappedJob, command);
+    } finally {
+      wrappedJob.resetLibraryListCache();
+    }
   }
 
   wrappedJob.getCurrentSchema = async () => {
@@ -115,13 +125,10 @@ export function extendSQLJob(job: SQLJob) {
     const libl = libraries.map(lib => lib.toUpperCase()).filter((lib, i, all) => all.indexOf(lib) === i);
 
     // The current library is left as it is
-    const result = await wrappedJob.execute<{ SUMMARY: string }>(
-      `CHGLIBL LIBL(${libl.length ? libl.join(` `) : `*NONE`})`,
-      { isClCommand: true }
-    );
+    const result = await wrappedJob.clcommand(`CHGLIBL LIBL(${libl.length ? libl.join(` `) : `*NONE`})`);
 
     if (!result.success) {
-      throw new Error(result.data?.[0]?.SUMMARY || `CHGLIBL failed.`);
+      throw new Error(result.error || result.data?.[0]?.text || `CHGLIBL failed.`);
     }
 
     // So a restarted job (e.g. after editing its properties) keeps the same library list
