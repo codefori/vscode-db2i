@@ -843,12 +843,15 @@ export class ResultSetPanelProvider implements WebviewViewProvider {
           await JobManager.runSQL(statement, { parameters: bindings });
           addToHistory(statement, bindings);
           postDataTableCellResponse(post, id, true);
-          // Re-run, so the rows show what the database stored (triggers, row change timestamps, conversions)
-          if (this.session === session) restartQuery();
         } catch (e: any) {
           postDataTableCellResponse(post, id, false);
           window.showWarningMessage(e.message);
         }
+      },
+
+      onEditsDone: () => {
+        // Rerun, so the rows show what the database stored...
+        if (this.session === session) restartQuery();
       },
 
       onRowInsert: async ({ id, statement, bindings }) => {
