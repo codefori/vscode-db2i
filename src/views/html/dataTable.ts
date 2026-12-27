@@ -147,6 +147,8 @@ export interface DataTableHandlers<T> {
   onSearchChange?: (params: { query: string }) => void | Promise<void>;
   /** Fired when the user finishes editing an updatable cell. `cell` locates the edit in `rows` (by index and column id) with its new value. */
   onCellUpdate?: (params: { id: number; statement: string; bindings: (string | number)[]; cell?: { row: number; column: string; value: string | number | null } }) => void | Promise<void>;
+  /** Fired once the user stops editing cells and at least one `UPDATE` succeeded, so the rows can be re-read. Not fired while tabbing from cell to cell. */
+  onEditsDone?: () => void | Promise<void>;
   /** Fired when the user confirms a new row of an updatable table. Answer with {@link postDataTableInsertResponse}. */
   onRowInsert?: (params: { id: number; statement: string; bindings: (string | number)[] }) => void | Promise<void>;
   /** Fired when the user clicks the in-webview Cancel button (see `cancellable`) */
@@ -1499,7 +1501,9 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
       const updateTable = MODEL.updatable;
       const updateRequests = {};
       let cellCounter = 0;
-      const validKeyPresses = ["Enter", "Backspace", "Delete", "ArrowLeft", "ArrowRight"];
+      // Whether an UPDATE succeeded since the rows were last read
+      let savedEdits = false;
+      let editsDoneTimer;
 
       function isNumeric(str) {
         if (typeof str !== "string") return false;
@@ -1538,6 +1542,18 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
         cellNode.classList.toggle("dt-null", wasNull);
       }
 
+      // Rereading replaces every row... it waits until no cell is being edited or saved.
+      // The delay lets a click that ends one edit start the next.
+      function refreshAfterEdits() {
+        clearTimeout(editsDoneTimer);
+        editsDoneTimer = setTimeout(() => {
+          const editing = grid.querySelector('.dt-hoverable[contenteditable="true"]');
+          if (!savedEdits || editing || Object.keys(updateRequests).length) return;
+          savedEdits = false;
+          vscode.postMessage({ command: "editsDone" });
+        }, 250);
+      }
+
       function requestCellUpdate(cellNode, originalValue, wasNull, statement, bindings, cell) {
         const id = ++cellCounter;
         updateRequests[id] = { cellNode, originalValue, wasNull };
@@ -1547,26 +1563,57 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
       handleCellResponse = function (id, success) {
         const req = updateRequests[id];
         if (req) {
-          if (!success) restoreCell(req.cellNode, req.originalValue, req.wasNull);
+          if (success) {
+            savedEdits = true;
+          } else {
+            restoreCell(req.cellNode, req.originalValue, req.wasNull);
+            const rowEl = req.cellNode.closest(".dt-row");
+            if (rowEl) delete rowEl.dataset.keyChanged;
+          }
           delete updateRequests[id];
+          refreshAfterEdits();
         }
       };
 
       grid.addEventListener("click", (e) => {
         // Resolve from the cell: an empty value leaves nothing of .dt-hoverable to click on
         const cellDiv = e.target.closest(".dt-c");
-        if (!cellDiv) return;
+        if (cellDiv) startEditing(cellDiv, false);
+      });
+
+      // Edits the next (or previous) cell in the order shown, going on to the adjacent row
+      function editAdjacentCell(cellDiv, backwards) {
+        const sibling = (node) => (backwards ? node.previousElementSibling : node.nextElementSibling);
+        let rowEl = cellDiv.parentElement;
+        let cell = sibling(cellDiv);
+        while (true) {
+          while (cell) {
+            const detail = updateTable.columns.find((c) => c.name === cell.dataset.col);
+            // The database fills in generated columns, so they are not worth a stop
+            if (detail && detail.insertable !== false && startEditing(cell, true)) return;
+            cell = sibling(cell);
+          }
+          rowEl = sibling(rowEl);
+          if (!rowEl || !rowEl.classList.contains("dt-row") || rowEl.classList.contains("dt-draft")) return;
+          cell = backwards ? rowEl.lastElementChild : rowEl.firstElementChild;
+        }
+      }
+
+      // Returns whether the cell can be edited
+      function startEditing(cellDiv, selectAll) {
         const hoverable = cellDiv.querySelector(".dt-hoverable");
-        if (!hoverable) return;
+        if (!hoverable) return false;
         const chosenColumn = cellDiv.dataset.col;
-        if (!chosenColumn || chosenColumn === "RRN") return;
+        if (!chosenColumn || chosenColumn === "RRN") return false;
         const chosenColumnDetail = updateTable.columns.find((c) => c.name === chosenColumn);
-        if (!chosenColumnDetail) return;
-        if (hoverable.contentEditable === "true") return; // already editing
+        if (!chosenColumnDetail) return false;
+        if (hoverable.contentEditable === "true") return false; // already editing
 
         const rowEl = cellDiv.parentElement;
+        // The shown key may not be the stored one until the rows are re-read
+        if (rowEl.dataset.keyChanged) return false;
         const updateKeyColumns = updateTable.columns.filter((c) => c.useInWhere);
-        if (updateKeyColumns.length === 0) return;
+        if (updateKeyColumns.length === 0) return false;
 
         // Keyed by column name: the row's cell order need not match updateKeyColumns' order. null = SQL NULL.
         const idValues = {};
@@ -1581,7 +1628,7 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
         const missingKeys = updateKeyColumns.filter((c) => !(c.name in idValues)).map((c) => c.name);
         if (missingKeys.length) {
           showSqlPreview("Add " + missingKeys.join(", ") + " to the select to change rows of " + updateTable.table + ".", "These columns identify the row.", true);
-          return;
+          return false;
         }
 
         const originalValue = hoverable.innerText;
@@ -1644,7 +1691,7 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
           return { updateStatement, bindings, saneStatement };
         };
 
-        const updateHint = "Enter to save" + (chosenColumnDetail.isNullable ? ", Shift+Enter for null" : "") + ", Escape to cancel";
+        const updateHint = "Enter to save, Tab to save and edit the next cell" + (chosenColumnDetail.isNullable ? ", Shift+Enter for null" : "") + ", Escape to cancel";
         const updateMessageWithSql = (newValue) => {
           const sql = getSqlStatement(newValue, true, false);
           if (sql) showSqlPreview(sql.saneStatement, updateHint, false);
@@ -1655,7 +1702,10 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
           editableNode.innerText = "";
         }
         editableNode.contentEditable = true;
+        // Keeps the cell clear of the sticky header when focusing scrolls to it
+        el("gridScroll").style.scrollPaddingTop = (grid.querySelector(":scope > .dt-h")?.offsetHeight || 0) + "px";
         editableNode.focus();
+        if (selectAll) window.getSelection().selectAllChildren(editableNode);
         updateMessageWithSql(wasNull ? "" : originalValue);
 
         let nullify = false;
@@ -1665,8 +1715,10 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
 
         const keydownEvent = (ev) => {
           const newValue = editableNode.innerText;
-          if (chosenColumnDetail.maxInputLength && newValue.length >= chosenColumnDetail.maxInputLength) {
-            if (!validKeyPresses.includes(ev.key)) ev.preventDefault();
+          const typing = ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey;
+          // Typing over a selection replaces it, so it fits
+          if (chosenColumnDetail.maxInputLength && typing && newValue.length >= chosenColumnDetail.maxInputLength && window.getSelection().isCollapsed) {
+            ev.preventDefault();
           }
           switch (ev.key) {
             case "Enter":
@@ -1674,6 +1726,12 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
               confirmed = true;
               ev.preventDefault();
               editableNode.blur();
+              break;
+            case "Tab":
+              ev.preventDefault();
+              editableNode.blur();
+              // A changed key ends the editing, so the row is re-read first
+              if (!rowEl.dataset.keyChanged) editAdjacentCell(cellDiv, ev.shiftKey);
               break;
             case "Escape":
               cancelled = true;
@@ -1694,6 +1752,7 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
           editableNode.removeEventListener("keydown", keydownEvent);
           editableNode.removeEventListener("keyup", keyupEvent);
           editableNode.contentEditable = false;
+          refreshAfterEdits();
 
           let newValue = editableNode.innerText;
           // A null cell is emptied for editing: leaving it empty is no change, unless Enter saves it as ''
@@ -1722,13 +1781,15 @@ export function renderDataTable<T>(options: DataTableOptions<T>, tableId = ``): 
 
           const value = nullify ? null : (chosenColumnDetail.jsType === "number" ? Number(newValue) : newValue);
           const cell = { row: Number(rowEl.dataset.i), column: chosenColumn, value };
+          if (chosenColumnDetail.useInWhere) rowEl.dataset.keyChanged = "true";
           requestCellUpdate(editableNode, originalValue, wasNull, sql.updateStatement, sql.bindings, cell);
         };
 
         editableNode.addEventListener("blur", (ev) => { ev.stopPropagation(); finishEditing(); }, { once: true });
         editableNode.addEventListener("keydown", keydownEvent);
         editableNode.addEventListener("keyup", keyupEvent);
-      });
+        return true;
+      }
 
       // ----- new row: typed in place, written with an INSERT --------------
       let draft = null;
@@ -2065,6 +2126,10 @@ export async function handleDataTableMessage<T>(
     }
     case `update`: {
       await handlers.onCellUpdate?.({ id: message.id, statement: message.update, bindings: message.bindings ?? [], cell: message.cell });
+      return true;
+    }
+    case `editsDone`: {
+      await handlers.onEditsDone?.();
       return true;
     }
     case `insert`: {
