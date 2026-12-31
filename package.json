@@ -759,6 +759,36 @@
         "category": "Db2 for i"
       },
       {
+        "command": "vscode-db2i.changeSequenceValue",
+        "title": "Change Next Value...",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.alignSequence",
+        "title": "Align to Column...",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.changeSequenceCache",
+        "title": "Change Cache...",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateNextValue",
+        "title": "Next Value",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generatePreviousValue",
+        "title": "Previous Value",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateRestartSequence",
+        "title": "Change Next Value",
+        "category": "Db2 for i"
+      },
+      {
         "command": "vscode-db2i.generateCreateStatement",
         "title": "Create Statement",
         "category": "Db2 for i"
@@ -1319,6 +1349,30 @@
           "when": "never"
         },
         {
+          "command": "vscode-db2i.changeSequenceValue",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.alignSequence",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.changeSequenceCache",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateNextValue",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generatePreviousValue",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateRestartSequence",
+          "when": "never"
+        },
+        {
           "command": "vscode-db2i.generateCreateStatement",
           "when": "never"
         },
@@ -1616,6 +1670,21 @@
           "group": "3_refresh@1"
         },
         {
+          "command": "vscode-db2i.generateNextValue",
+          "when": "viewItem == sequence",
+          "group": "2_value@1"
+        },
+        {
+          "command": "vscode-db2i.generatePreviousValue",
+          "when": "viewItem == sequence",
+          "group": "2_value@2"
+        },
+        {
+          "command": "vscode-db2i.generateRestartSequence",
+          "when": "viewItem == sequence",
+          "group": "3_sequence@1"
+        },
+        {
           "command": "vscode-db2i.generateDisableTrigger",
           "when": "viewItem == triggerEnabled",
           "group": "3_trigger@2"
@@ -1878,6 +1947,21 @@
           "command": "vscode-db2i.refreshMaterializedTable",
           "when": "viewItem == tableMaterialized",
           "group": "db2@1"
+        },
+        {
+          "command": "vscode-db2i.changeSequenceValue",
+          "when": "viewItem == sequence",
+          "group": "db2@1.1"
+        },
+        {
+          "command": "vscode-db2i.alignSequence",
+          "when": "viewItem == sequence",
+          "group": "db2@1.2"
+        },
+        {
+          "command": "vscode-db2i.changeSequenceCache",
+          "when": "viewItem == sequence",
+          "group": "db2@1.3"
         },
         {
           "command": "vscode-db2i.getResultSet",

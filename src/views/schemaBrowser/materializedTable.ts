@@ -1,5 +1,7 @@
 import * as vscode from "vscode";
-import { IndexTarget, qualifiedTable } from "./indexCreation";
+import { JobManager } from "../../config";
+import Statement from "../../database/statement";
+import { formatTimestamp, IndexTarget, qualifiedTable } from "./indexCreation";
 import { showSubmittedMessage, submitStatement } from "./submitJob";
 
 const SUBMITTED_JOB_NAME = `C4IRFRMQT`;
@@ -7,6 +9,20 @@ const SUBMIT = `Submit Job`;
 
 function refreshStatement(target: IndexTarget): string {
   return `REFRESH TABLE ${qualifiedTable(target)}`;
+}
+
+export async function getMaterializedTableTooltip(target: IndexTarget): Promise<string | undefined> {
+  const [row] = await JobManager.runSQL<{ REFRESHED: string | null }>(
+    `select varchar(REFRESH_TIME) as REFRESHED from QSYS2.SYSTABLES where TABLE_SCHEMA = ? and TABLE_NAME = ?`,
+    { parameters: [target.schema, target.table] }
+  );
+  if (!row) return undefined;
+
+  return [
+    Statement.prettyName(target.table),
+    `Materialized query table`,
+    row.REFRESHED ? `Last refresh: ${formatTimestamp(row.REFRESHED)}` : `Never refreshed`
+  ].join(`\n`);
 }
 
 /** Submitted, since the query of the table is run again in full */

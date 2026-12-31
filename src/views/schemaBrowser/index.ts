@@ -15,10 +15,10 @@ import Statement from "../../database/statement";
 import { BasicSQLObject } from "../../types";
 import Types from "../types";
 import { getCopyUi } from "./copyUI";
-import { formatTimestamp } from "./indexCreation";
-import { refreshMaterializedTable, showRefreshStatement } from "./materializedTable";
+import { getMaterializedTableTooltip, refreshMaterializedTable, showRefreshStatement } from "./materializedTable";
 import { MTI_ACTIONS, pickMTIAction } from "./mti";
 import { ADVISED_INDEX_ACTIONS, pickAdvisedIndexAction } from "./advisedIndexes";
+import { alignToColumn, changeCache, changeNextValue, getSequenceTooltip, SequenceTarget, showRestartStatement, showValueStatement } from "./sequence";
 import { runDataTableRowAction } from "../html/dataTable";
 import { getAuthoritiesStatement, getIndexesStatement, getMTIStatement, getObjectLocksStatement, getRecordLocksStatement, getRelatedObjects, getRoutineCallStatement, RoutineInvocation } from "./statements";
 
@@ -41,6 +41,9 @@ const itemIcons = new Map(Object.entries({
   "sequence": `file-binary`,
   "package": `package`
 }));
+
+/** How long the tooltips of sequences and materialized query tables are kept, in milliseconds */
+const TOOLTIP_EXPIRATION = 10000;
 
 /** From the tree: what was right-clicked. From the Command Palette: asked for, defaulting to *ALL. */
 async function workWithTarget(title: string, object?: SQLObject | SchemaItem): Promise<{ schema: string, table?: string } | undefined> {
@@ -401,6 +404,34 @@ export default class SchemaBrowser {
       vscode.commands.registerCommand(`vscode-db2i.generateRefreshTable`, async (object?: SQLObject) => {
         if (object) {
           await showRefreshStatement({ schema: object.schema, table: object.name });
+        }
+      }),
+
+      ...Object.entries<(target: SequenceTarget) => Promise<boolean>>({
+        changeSequenceValue: changeNextValue,
+        alignSequence: alignToColumn,
+        changeSequenceCache: changeCache
+      }).map(([command, action]) => vscode.commands.registerCommand(`vscode-db2i.${command}`, async (object?: SQLObject) => {
+        if (object && await action(object)) {
+          await this.refreshKeepingFilters();
+        }
+      })),
+
+      vscode.commands.registerCommand(`vscode-db2i.generateNextValue`, async (object?: SQLObject) => {
+        if (object) {
+          await showValueStatement(object, `NEXT`);
+        }
+      }),
+
+      vscode.commands.registerCommand(`vscode-db2i.generatePreviousValue`, async (object?: SQLObject) => {
+        if (object) {
+          await showValueStatement(object, `PREVIOUS`);
+        }
+      }),
+
+      vscode.commands.registerCommand(`vscode-db2i.generateRestartSequence`, async (object?: SQLObject) => {
+        if (object) {
+          await showRestartStatement(object);
         }
       }),
 
@@ -965,6 +996,35 @@ export default class SchemaBrowser {
     return element;
   }
 
+  /** Called when hovering over an item without a tooltip, so what it shows is only read when needed */
+  async resolveTreeItem(item: vscode.TreeItem, element: vscode.TreeItem): Promise<vscode.TreeItem> {
+    if (element instanceof SQLObject) {
+      try {
+        const tooltip = await this.getLiveTooltip(element);
+        if (tooltip) {
+          // VS Code only asks once, until the element is refreshed. This does not read the tooltip again: the next hover does.
+          setTimeout(() => this.refresh(element), TOOLTIP_EXPIRATION);
+
+          // A copy, or the element would keep the tooltip for as long as it is cached
+          return { ...item, tooltip };
+        }
+      } catch (e) {
+        console.log(e);
+      }
+    }
+    return item;
+  }
+
+  /** For the objects whose tooltip has information that changes while they are being used */
+  private async getLiveTooltip(object: SQLObject): Promise<string | undefined> {
+    if (object.type === `sequence`) {
+      return getSequenceTooltip(object);
+    }
+    if (object.type === `table` && object.tableType === `M`) {
+      return getMaterializedTableTooltip({ schema: object.schema, table: object.name });
+    }
+  }
+
   /** Required by TreeView.reveal, which is only used on schemas and search results */
   getParent(element: vscode.TreeItem): vscode.TreeItem | undefined {
     if (element instanceof SQLObject) {
@@ -1126,8 +1186,6 @@ class SQLObject extends vscode.TreeItem {
     if (type === `table` && item.tableType === `M`) {
       // Shows the actions to refresh a materialized query table
       this.contextValue = `tableMaterialized`;
-      const refreshed = item.lastRefresh ? `Last refresh: ${formatTimestamp(item.lastRefresh)}` : `Never refreshed`;
-      this.tooltip = [Statement.prettyName(item.name), `Materialized query table`, refreshed].join(`\n`);
     }
 
     if (type === `view` && item.operations) {
