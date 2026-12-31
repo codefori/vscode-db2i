@@ -749,6 +749,16 @@
         "icon": "$(circle-slash)"
       },
       {
+        "command": "vscode-db2i.refreshMaterializedTable",
+        "title": "Refresh Materialized Table...",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateRefreshTable",
+        "title": "Refresh Table",
+        "category": "Db2 for i"
+      },
+      {
         "command": "vscode-db2i.generateCreateStatement",
         "title": "Create Statement",
         "category": "Db2 for i"
@@ -1301,6 +1311,14 @@
           "when": "never"
         },
         {
+          "command": "vscode-db2i.refreshMaterializedTable",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateRefreshTable",
+          "when": "never"
+        },
+        {
           "command": "vscode-db2i.generateCreateStatement",
           "when": "never"
         },
@@ -1559,42 +1577,47 @@
       "generateSQLSubmenu": [
         {
           "command": "vscode-db2i.generateSQLWithConstraints",
-          "when": "viewItem == table",
+          "when": "viewItem =~ /^table(Materialized)?$/",
           "group": "1_generate"
         },
         {
           "command": "vscode-db2i.generateSQLWithoutConstraints",
-          "when": "viewItem == table",
+          "when": "viewItem =~ /^table(Materialized)?$/",
           "group": "1_generate"
         },
         {
           "command": "vscode-db2i.generateCreateStatement",
-          "when": "viewItem != table",
+          "when": "!(viewItem =~ /^table(Materialized)?$/)",
           "group": "1_generate"
         },
         {
           "command": "vscode-db2i.generateInsertStatement",
-          "when": "viewItem == table || viewItem == view",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view_[UD]*I/",
           "group": "2_dml@1"
         },
         {
           "command": "vscode-db2i.generateUpdateStatement",
-          "when": "viewItem == table || viewItem == view",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view_[ID]*U/",
           "group": "2_dml@2"
         },
         {
           "command": "vscode-db2i.generateDeleteStatement",
-          "when": "viewItem == table || viewItem == view",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view_[IU]*D/",
           "group": "2_dml@3"
         },
         {
           "command": "vscode-db2i.generateEnableTrigger",
-          "when": "viewItem =~ /^trigger(Enabled|Disabled)?$/",
+          "when": "viewItem == triggerDisabled",
           "group": "3_trigger@1"
         },
         {
+          "command": "vscode-db2i.generateRefreshTable",
+          "when": "viewItem == tableMaterialized",
+          "group": "3_refresh@1"
+        },
+        {
           "command": "vscode-db2i.generateDisableTrigger",
-          "when": "viewItem =~ /^trigger(Enabled|Disabled)?$/",
+          "when": "viewItem == triggerEnabled",
           "group": "3_trigger@2"
         }
       ],
@@ -1852,8 +1875,13 @@
           "group": "db2@1"
         },
         {
+          "command": "vscode-db2i.refreshMaterializedTable",
+          "when": "viewItem == tableMaterialized",
+          "group": "db2@1"
+        },
+        {
           "command": "vscode-db2i.getResultSet",
-          "when": "viewItem == table || viewItem == view || viewItem == alias",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == alias",
           "group": "inline"
         },
         {
@@ -1863,7 +1891,7 @@
         },
         {
           "submenu": "generateSQLSubmenu",
-          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == mask || viewItem == constraint || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == alias || viewItem == mask || viewItem == constraint || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type",
           "group": "db2@2"
         },
         {
@@ -1873,62 +1901,62 @@
         },
         {
           "command": "vscode-db2i.getRelatedObjects",
-          "when": "viewItem == table",
+          "when": "viewItem =~ /^table(Materialized)?$/",
           "group": "db2workWith@1"
         },
         {
           "command": "vscode-db2i.getIndexes",
-          "when": "viewItem == table",
+          "when": "viewItem =~ /^table(Materialized)?$/",
           "group": "db2workWith@2"
         },
         {
           "command": "vscode-db2i.mtiActions",
-          "when": "viewItem == table || viewItem =~ /^schema(Filtered)?$/",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^schema(Filtered)?$/",
           "group": "db2workWith@3"
         },
         {
           "command": "vscode-db2i.getAuthorities",
-          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == receiver || viewItem == journal || viewItem == sequence || viewItem == package || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type || viewItem == logical",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == alias || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == receiver || viewItem == journal || viewItem == sequence || viewItem == package || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type || viewItem == logical",
           "group": "db2workWith@5"
         },
         {
           "command": "vscode-db2i.getObjectLocks",
-          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == sequence || viewItem == package || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type || viewItem == logical",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == alias || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == sequence || viewItem == package || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type || viewItem == logical",
           "group": "db2workWith@6"
         },
         {
           "command": "vscode-db2i.getRecordLocks",
-          "when": "viewItem == table",
+          "when": "viewItem =~ /^table(Materialized)?$/",
           "group": "db2workWith@7"
         },
         {
           "command": "vscode-db2i.clearData",
-          "when": "viewItem == table",
+          "when": "viewItem =~ /^table(Materialized)?$/",
           "group": "db2data@1"
         },
         {
           "command": "vscode-db2i.copyData",
-          "when": "viewItem == table || viewItem == view",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/",
           "group": "db2data@2"
         },
         {
           "command": "vscode-db2i.deleteObject",
-          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == mask || viewItem == constraint || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem == package || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type || viewItem == logical",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == alias || viewItem == mask || viewItem == constraint || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem == package || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type || viewItem == logical",
           "group": "db2data@3"
         },
         {
           "command": "vscode-db2i.renameObject",
-          "when": "viewItem == table || viewItem == view || viewItem == index || viewItem == logical",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == index || viewItem == logical",
           "group": "db2data@4"
         },
         {
           "command": "vscode-db2i.advisedIndexes",
-          "when": "viewItem == table || viewItem =~ /^schema(Filtered)?$/",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^schema(Filtered)?$/",
           "group": "db2idxAdv@1"
         },
         {
           "command": "vscode-db2i.clearAdvisedIndexes",
-          "when": "viewItem == table || viewItem =~ /^schema(Filtered)?$/",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^schema(Filtered)?$/",
           "group": "db2idxAdv@2"
         },
         {

@@ -57,6 +57,10 @@ export interface BasicSQLObject {
   }
   /** Only applies to triggers */
   enabled?: boolean;
+  /** Only applies to views, when requested: the initials of INSERT, UPDATE and DELETE, if accepted */
+  operations?: string;
+  /** Only applies to materialized query tables. Not set if never refreshed. */
+  lastRefresh?: string;
 }
 
 export interface CPYFOptions {

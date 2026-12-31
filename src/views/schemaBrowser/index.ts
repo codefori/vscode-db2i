@@ -15,6 +15,8 @@ import Statement from "../../database/statement";
 import { BasicSQLObject } from "../../types";
 import Types from "../types";
 import { getCopyUi } from "./copyUI";
+import { formatTimestamp } from "./indexCreation";
+import { refreshMaterializedTable, showRefreshStatement } from "./materializedTable";
 import { MTI_ACTIONS, pickMTIAction } from "./mti";
 import { ADVISED_INDEX_ACTIONS, pickAdvisedIndexAction } from "./advisedIndexes";
 import { runDataTableRowAction } from "../html/dataTable";
@@ -390,6 +392,18 @@ export default class SchemaBrowser {
       vscode.commands.registerCommand(`vscode-db2i.generateEnableTrigger`, (object?: SQLObject) => this.openTriggerStateStatement(object, true)),
       vscode.commands.registerCommand(`vscode-db2i.generateDisableTrigger`, (object?: SQLObject) => this.openTriggerStateStatement(object, false)),
 
+      vscode.commands.registerCommand(`vscode-db2i.refreshMaterializedTable`, async (object?: SQLObject) => {
+        if (object) {
+          await refreshMaterializedTable({ schema: object.schema, table: object.name });
+        }
+      }),
+
+      vscode.commands.registerCommand(`vscode-db2i.generateRefreshTable`, async (object?: SQLObject) => {
+        if (object) {
+          await showRefreshStatement({ schema: object.schema, table: object.name });
+        }
+      }),
+
       vscode.commands.registerCommand(`vscode-db2i.renameObject`, async (object: SQLObject) => {
         if (object) {
           const name = await vscode.window.showInputBox({
@@ -647,7 +661,7 @@ export default class SchemaBrowser {
     const groups = getSchemaItems(Statement.delimName(schema));
     const types = groups.map(group => group.contextValue as SQLType);
     const limit = this.getPageSize();
-    const objects = types.length > 0 ? await Schemas.getObjects(schema, types, { filter: text, sort: true, limit: limit + 1 }) : [];
+    const objects = types.length > 0 ? await Schemas.getObjects(schema, types, { filter: text, sort: true, limit: limit + 1, viewOperations: true }) : [];
 
     const more = objects.length > limit;
     if (more) objects.pop();
@@ -913,7 +927,8 @@ export default class SchemaBrowser {
       const data = await Schemas.getObjects(schema, [type], {
         limit: pageSize,
         offset,
-        sort: true
+        sort: true,
+        viewOperations: true
       });
 
       if (data.length > 0) {
@@ -979,7 +994,7 @@ export default class SchemaBrowser {
           const groups = getSchemaItems(element.schema);
           if (groups.length > 0) {
             const types = groups.map(group => group.contextValue as SQLType);
-            const filteredObjects = await Schemas.getObjects(validSchemaName, types, { filter: filterValue, sort: true });
+            const filteredObjects = await Schemas.getObjects(validSchemaName, types, { filter: filterValue, sort: true, viewOperations: true });
             items.push(...this.groupMatches(groups, filteredObjects, filterValue));
           }
 
@@ -1107,6 +1122,18 @@ class SQLObject extends vscode.TreeItem {
     // A plain string would be taken as the path of an image
     const icon = itemIcons.get(type);
     this.iconPath = icon ? new ThemeIcon(icon) : undefined;
+
+    if (type === `table` && item.tableType === `M`) {
+      // Shows the actions to refresh a materialized query table
+      this.contextValue = `tableMaterialized`;
+      const refreshed = item.lastRefresh ? `Last refresh: ${formatTimestamp(item.lastRefresh)}` : `Never refreshed`;
+      this.tooltip = [Statement.prettyName(item.name), `Materialized query table`, refreshed].join(`\n`);
+    }
+
+    if (type === `view` && item.operations) {
+      // Decides which of the INSERT, UPDATE and DELETE statements can be generated
+      this.contextValue = `view_${item.operations}`;
+    }
 
     if (type === `trigger` && item.enabled !== undefined) {
       const state = item.enabled ? `enabled` : `disabled`;
