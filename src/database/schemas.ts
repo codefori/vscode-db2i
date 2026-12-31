@@ -3,6 +3,7 @@ import path from "path";
 import { getInstance } from "../base";
 import { JobManager } from "../config";
 import { BasicSQLObject, ResolvedSqlObject } from "../types";
+import { BasicColumnType, getFilterClause, PartStatementInfo } from "./filter";
 import Statement from "./statement";
 
 export type SQLType = "schemas" | "tables" | "views" | "aliases" | "masks" | "constraints" | "functions" | "variables" | "indexes" | "procedures" | "receivers" | "journals" | "permissions" | "sequences" | "packages" | "triggers" | "types" | "logicals";
@@ -35,37 +36,6 @@ export const InternalTypes: { [t: string]: string } = {
   "triggers": `trigger`,
   "types": `type`,
   "logicals": `logical`
-}
-
-export const SQL_ESCAPE_CHAR = `\\`;
-
-type BasicColumnType = string | number;
-interface PartStatementInfo { clause: string, parameters: BasicColumnType[] };
-
-function getFilterClause(againstColumn: string, filter?: string, noAnd?: boolean): PartStatementInfo {
-  if (!filter) {
-    return { clause: ``, parameters: [] };
-  }
-
-  let clause = `${noAnd ? '' : 'AND'} UPPER(${againstColumn})`;
-  let parameters: BasicColumnType[] = [];
-
-  if (filter.endsWith(`*`)) {
-    clause += ` LIKE ? CONCAT '%'`;
-    parameters.push(filter.slice(0, -1).toUpperCase());
-  } else {
-    clause += ` LIKE '%' CONCAT ? CONCAT '%'`;
-    parameters.push(filter.toUpperCase());
-  }
-
-  if (filter.indexOf('\\') >= 0) {
-    clause += ` ESCAPE '\\'`;
-  }
-
-  return {
-    clause,
-    parameters
-  };
 }
 
 export interface ObjectReference { name: string, schema?: string };

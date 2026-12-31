@@ -737,6 +737,26 @@
         "icon": "$(search)"
       },
       {
+        "command": "vscode-db2i.clearSchemaFilter",
+        "title": "Clear filter",
+        "category": "Db2 for i",
+        "icon": "$(search-stop)"
+      },
+      {
+        "command": "vscode-db2i.findSchemaObject",
+        "title": "Find Object...",
+        "category": "Db2 for i",
+        "icon": "$(search)",
+        "enablement": "code-for-ibmi:connected == true"
+      },
+      {
+        "command": "vscode-db2i.clearAllSchemaFilters",
+        "title": "Clear All Schema Filters",
+        "category": "Db2 for i",
+        "icon": "$(search-stop)",
+        "enablement": "vscode-db2i:schemaBrowserFiltered"
+      },
+      {
         "command": "vscode-db2i.mti.createIndex",
         "title": "Create Index...",
         "category": "Db2 for i"
@@ -1242,6 +1262,10 @@
           "when": "never"
         },
         {
+          "command": "vscode-db2i.clearSchemaFilter",
+          "when": "never"
+        },
+        {
           "command": "vscode-db2i.generateSQL",
           "when": "never"
         },
@@ -1517,13 +1541,23 @@
           "when": "view == schemaBrowser && vscode-db2i:manageSchemaBrowserEnabled"
         },
         {
-          "command": "vscode-db2i.filterDatabaseObjectTypes",
+          "command": "vscode-db2i.findSchemaObject",
           "group": "navigation@1",
           "when": "view == schemaBrowser"
         },
         {
-          "command": "vscode-db2i.refreshSchemaBrowser",
+          "command": "vscode-db2i.clearAllSchemaFilters",
+          "group": "navigation@1",
+          "when": "view == schemaBrowser && vscode-db2i:schemaBrowserFiltered"
+        },
+        {
+          "command": "vscode-db2i.filterDatabaseObjectTypes",
           "group": "navigation@2",
+          "when": "view == schemaBrowser"
+        },
+        {
+          "command": "vscode-db2i.refreshSchemaBrowser",
+          "group": "navigation@3",
           "when": "view == schemaBrowser"
         },
         {
@@ -1719,9 +1753,19 @@
       ],
       "view/item/context": [
         {
+          "command": "vscode-db2i.findSchemaObject",
+          "when": "view == schemaBrowser && viewItem =~ /^schema(Filtered)?$/",
+          "group": "db2@0"
+        },
+        {
           "command": "vscode-db2i.setSchemaFilter",
-          "when": "viewItem == schema",
-          "group": "inline"
+          "when": "viewItem =~ /^schema(Filtered)?$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "vscode-db2i.clearSchemaFilter",
+          "when": "viewItem == schemaFiltered",
+          "group": "inline@2"
         },
         {
           "command": "vscode-db2i.getResultSet",
@@ -1740,7 +1784,7 @@
         },
         {
           "command": "vscode-db2i.removeSchemaFromSchemaBrowser",
-          "when": "view == schemaBrowser && viewItem == schema",
+          "when": "view == schemaBrowser && viewItem =~ /^schema(Filtered)?$/",
           "group": "db2@3"
         },
         {
@@ -1755,7 +1799,7 @@
         },
         {
           "command": "vscode-db2i.mtiActions",
-          "when": "viewItem == table || viewItem == schema",
+          "when": "viewItem == table || viewItem =~ /^schema(Filtered)?$/",
           "group": "db2workWith@3"
         },
         {
@@ -1795,12 +1839,12 @@
         },
         {
           "command": "vscode-db2i.advisedIndexes",
-          "when": "viewItem == table || viewItem == schema",
+          "when": "viewItem == table || viewItem =~ /^schema(Filtered)?$/",
           "group": "db2idxAdv@1"
         },
         {
           "command": "vscode-db2i.clearAdvisedIndexes",
-          "when": "viewItem == table || viewItem == schema",
+          "when": "viewItem == table || viewItem =~ /^schema(Filtered)?$/",
           "group": "db2idxAdv@2"
         },
         {
