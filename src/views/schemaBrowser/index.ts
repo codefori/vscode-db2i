@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 import { ThemeIcon, TreeItem, window, workspace } from "vscode";
 import { getInstance } from "../../base";
 import { CrudType, generateCrudStatement } from "../../database/crud";
-import Schemas, { AllSQLTypes, InternalTypes, SQLType } from "../../database/schemas";
+import Schemas, { InternalTypes, SQLType } from "../../database/schemas";
 import Table from "../../database/table";
 
 import Configuration from "../../configuration";
@@ -76,13 +76,22 @@ export default class SchemaBrowser {
   private readonly cache: Map<string, vscode.TreeItem[]> = new Map;
   private readonly filters: Map<string, string> = new Map;
 
+  /** The schemas currently in the tree, by catalog name */
+  private readonly schemaNodes: Map<string, Schema> = new Map;
+
+  /** The active search. While it is set, its schema only shows the matching objects, grouped by type. */
+  private search?: ObjectSearch;
+
+  /** Set once the view is created. Needed to read the selection and to reveal search results. */
+  treeView?: vscode.TreeView<vscode.TreeItem>;
+
   constructor(context: vscode.ExtensionContext) {
     this.emitter = new vscode.EventEmitter();
     this.onDidChangeTreeData = this.emitter.event;
     this.enableManageCommand(true);
 
     context.subscriptions.push(
-      vscode.commands.registerCommand(`vscode-db2i.refreshSchemaBrowser`, async () => this.clearCacheAndRefresh()),
+      vscode.commands.registerCommand(`vscode-db2i.refreshSchemaBrowser`, async () => this.refreshKeepingFilters()),
 
       /** Manage the schemas listed in the Schema Browser */
       vscode.commands.registerCommand(`vscode-db2i.manageSchemaBrowserList`, async () => {
@@ -270,7 +279,7 @@ export default class SchemaBrowser {
         if (!selection) return;
 
         // Refresh via the callback once a job is actually submitted, not on this call's return
-        await pickMTIAction(selection.schema, selection.table, () => this.clearCacheAndRefresh());
+        await pickMTIAction(selection.schema, selection.table, () => this.refreshKeepingFilters());
       }),
 
       vscode.commands.registerCommand(`vscode-db2i.mti.createIndex`, (context) => runDataTableRowAction(MTI_ACTIONS.createIndex, context)),
@@ -324,7 +333,7 @@ export default class SchemaBrowser {
         const selection = await workWithTarget(`Work with Advised Indexes`, object);
         if (!selection) return;
 
-        await pickAdvisedIndexAction(selection.schema, selection.table, () => this.clearCacheAndRefresh());
+        await pickAdvisedIndexAction(selection.schema, selection.table, () => this.refreshKeepingFilters());
       }),
 
       vscode.commands.registerCommand(`vscode-db2i.advisedIndexes.createIndex`, (context) => runDataTableRowAction(ADVISED_INDEX_ACTIONS.createIndex, context)),
@@ -366,7 +375,7 @@ export default class SchemaBrowser {
               });
 
               vscode.window.showInformationMessage(`${object.name} deleted`);
-              this.clearCacheAndRefresh();
+              await this.refreshKeepingFilters();
             } catch (e: any) {
               vscode.window.showErrorMessage(e.message);
             }
@@ -393,7 +402,7 @@ export default class SchemaBrowser {
                 });
 
                 vscode.window.showInformationMessage(`Renamed ${object.name} to ${name}`);
-                this.clearCacheAndRefresh();
+                await this.refreshKeepingFilters();
               } catch (e: any) {
                 vscode.window.showErrorMessage(e.message);
               }
@@ -445,7 +454,7 @@ export default class SchemaBrowser {
                 });
 
                 vscode.window.showInformationMessage(`Table copied`);
-                this.clearCacheAndRefresh();
+                await this.refreshKeepingFilters();
               } catch (e: any) {
                 vscode.window.showErrorMessage(e.message);
               }
@@ -470,17 +479,55 @@ export default class SchemaBrowser {
           const value = await vscode.window.showInputBox({
             title: `Set filter for ${node.schema}`,
             value: this.filters.get(node.schema),
-            placeHolder: `NAME, NAME*`,
-            prompt: `Show objects that contain this value (case-insensitive). Blank to reset. Use '*' for wildcard at end.`,
+            placeHolder: `NAME, NAME*, *NAME*`,
+            prompt: `Show objects with this name (case-insensitive). Use '*' as wildcard anywhere. Blank to reset.`,
           });
 
-          if (value) {
-            this.filters.set(node.schema, value.trim());
+          // Undefined means cancelled, while blank resets the filter
+          if (value !== undefined) {
+            if (value.trim()) {
+              this.filters.set(node.schema, value.trim());
+            } else {
+              this.filters.delete(node.schema);
+            }
+
+            // The search takes precedence over the filter, so it would hide the filter just set
+            if (this.search?.schema === toSchemaName(node.schema)) {
+              this.setSearch(undefined);
+            }
 
             updateSchemaNode(node, this.filters.get(node.schema));
+            this.updateFilterContext();
             this.refresh(node);
           }
         }
+      }),
+
+      vscode.commands.registerCommand(`vscode-db2i.clearSchemaFilter`, (node?: Schema) => {
+        if (node) {
+          this.filters.delete(node.schema);
+          if (this.search?.schema === toSchemaName(node.schema)) {
+            this.setSearch(undefined);
+          }
+
+          this.updateNode(node);
+          this.updateFilterContext();
+          this.refresh(node);
+        }
+      }),
+
+      vscode.commands.registerCommand(`vscode-db2i.findSchemaObject`, async (node?: Schema) => {
+        try {
+          await this.findObject(node);
+        } catch (e: any) {
+          vscode.window.showErrorMessage(e.message);
+        }
+      }),
+
+      vscode.commands.registerCommand(`vscode-db2i.clearAllSchemaFilters`, () => {
+        this.filters.clear();
+        this.setSearch(undefined);
+        this.refresh();
       }),
 
       vscode.commands.registerCommand(`vscode-db2i.importDataContextMenu`, async () => {
@@ -517,6 +564,132 @@ export default class SchemaBrowser {
         }
       })
     )
+  }
+
+  /** The schema to search: the one right-clicked, else the one the selection belongs to, else asked for. */
+  private async getSearchSchema(node?: Schema): Promise<Schema | undefined> {
+    if (node instanceof Schema) return node;
+
+    const selected = this.treeView?.selection[0];
+    if (selected instanceof Schema) return selected;
+    if (selected && `schema` in selected) {
+      const current = this.schemaNodes.get(selected.schema as string);
+      if (current) return current;
+    }
+
+    // Use the nodes the tree already knows. There are none if the view has not been rendered yet.
+    if (this.schemaNodes.size === 0) await this.getChildren();
+    const schemas = [...this.schemaNodes.values()];
+    if (schemas.length === 0) {
+      vscode.window.showInformationMessage(`There are no schemas in the Schema Browser to search.`);
+      return;
+    }
+    if (schemas.length === 1) return schemas[0];
+
+    const picked = await vscode.window.showQuickPick(
+      schemas.map(schema => ({ label: schema.schema, iconPath: new ThemeIcon(`database`), schema })),
+      { title: `Find object`, placeHolder: `Schema to search` }
+    );
+    return picked?.schema;
+  }
+
+  /** Asks for an object name and shows the matching objects of the current schema in the tree */
+  private async findObject(node?: Schema) {
+    const schema = await this.getSearchSchema(node);
+    if (!schema) return;
+
+    const schemaName = toSchemaName(schema.schema);
+    const input = await vscode.window.showInputBox({
+      title: `Find object in ${schema.schema}`,
+      value: this.search?.schema === schemaName ? this.search.text : undefined,
+      placeHolder: `NAME, NAME*, *NAME*`,
+      prompt: `Show objects with this name (case-insensitive). Use '*' as wildcard anywhere. Blank to clear the search.`,
+    });
+    if (input === undefined) return;
+
+    const text = Statement.noQuotes(input.trim());
+    if (!text) {
+      this.setSearch(undefined);
+      return;
+    }
+
+    const search = await vscode.window.withProgress(
+      { location: { viewId: `schemaBrowser` } },
+      () => this.runSearch(schemaName, text)
+    );
+
+    const objects = search.groups.flatMap(group => group.objects || []);
+    if (objects.length === 0) {
+      vscode.window.showInformationMessage(`No objects matching '${text}' found in ${schema.schema}.`);
+      return;
+    }
+
+    this.setSearch(search);
+
+    if (this.treeView) {
+      await this.treeView.reveal(this.schemaNodes.get(schemaName) || schema, { select: false, focus: false, expand: true });
+      if (objects.length === 1) {
+        await this.treeView.reveal(objects[0], { select: true, focus: true });
+      }
+    }
+  }
+
+  /** Looks up the objects matching the text, without showing them yet. Only the types shown in the tree are considered. */
+  private async runSearch(schema: string, text: string): Promise<ObjectSearch> {
+    // Delimited, or a mixed case schema would be folded to uppercase
+    const groups = getSchemaItems(Statement.delimName(schema));
+    const types = groups.map(group => group.contextValue as SQLType);
+    const limit = this.getPageSize();
+    const objects = types.length > 0 ? await Schemas.getObjects(schema, types, { filter: text, sort: true, limit: limit + 1 }) : [];
+
+    const more = objects.length > limit;
+    if (more) objects.pop();
+
+    return {
+      schema,
+      text,
+      label: `'${text}': ${objects.length}${more ? `+` : ``} found`,
+      groups: this.groupMatches(groups, objects, text)
+    };
+  }
+
+  /** Puts the objects in the group of their type, already expanded. Groups without objects are left out. */
+  private groupMatches(groups: SchemaItem[], objects: BasicSQLObject[], text: string): SchemaItem[] {
+    for (const group of groups) {
+      group.objects = objects.filter(object => object.type === group.contextValue).map(object => new SQLObject(object));
+      group.description = String(group.objects.length);
+      group.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+      // VS Code remembers which nodes were collapsed. An id for each text makes the groups of a new one start
+      // expanded, while those the user collapsed stay so when the same text is refreshed.
+      group.id = `match-${group.schema}-${group.contextValue}-${text}`;
+    }
+
+    return groups.filter(group => group.objects?.length);
+  }
+
+  /** Starts, replaces or clears the search, and updates the schemas involved */
+  private setSearch(search?: ObjectSearch) {
+    const schemas = new Set([this.search?.schema, search?.schema]);
+    this.search = search;
+    this.updateFilterContext();
+
+    for (const schema of schemas) {
+      const node = schema && this.schemaNodes.get(schema);
+      if (node) {
+        this.updateNode(node);
+        this.refresh(node);
+      }
+    }
+  }
+
+  /** Decides whether the button to clear all the filters is shown */
+  private updateFilterContext() {
+    vscode.commands.executeCommand(`setContext`, `vscode-db2i:schemaBrowserFiltered`, this.search !== undefined || this.filters.size > 0);
+  }
+
+  private updateNode(node: Schema) {
+    const search = this.search?.schema === toSchemaName(node.schema) ? this.search : undefined;
+    updateSchemaNode(node, this.filters.get(node.schema), search?.label);
   }
 
   /** Opens a new SQL editor with an INSERT, UPDATE or DELETE statement for the object. It is not executed. */
@@ -639,13 +812,39 @@ export default class SchemaBrowser {
     await vscode.window.showTextDocument(textDoc);
   }
 
+  /** Loads the objects again, on request or after an action on them. The filters and the search stay. */
+  private async refreshKeepingFilters() {
+    this.cache.clear();
+
+    // The filters are applied again by the tree, but the search holds on to its results
+    const current = this.search;
+    if (current) {
+      try {
+        const updated = await this.runSearch(current.schema, current.text);
+        // It might have been cleared or replaced in the meantime
+        if (this.search === current) {
+          this.search = updated;
+        }
+      } catch (e: any) {
+        vscode.window.showErrorMessage(e.message);
+      }
+    }
+
+    this.refresh();
+  }
+
+  /** Starts over, without filters and search */
   clearCacheAndRefresh() {
     this.cache.clear();
     this.filters.clear();
+    this.setSearch(undefined);
     this.refresh();
   }
 
   refresh(node?: TreeItem) {
+    if (!node) {
+      this.schemaNodes.clear();
+    }
     this.emitter.fire(node);
   }
 
@@ -710,6 +909,17 @@ export default class SchemaBrowser {
     return element;
   }
 
+  /** Required by TreeView.reveal, which is only used on schemas and search results */
+  getParent(element: vscode.TreeItem): vscode.TreeItem | undefined {
+    if (element instanceof SQLObject) {
+      return this.search?.groups.find(group => group.objects?.includes(element));
+    }
+
+    if (element instanceof SchemaItem) {
+      return this.schemaNodes.get(element.schema);
+    }
+  }
+
   async getChildren(element?: Schema | SchemaItem | SQLObject) {
     const items: any[] = [];
 
@@ -720,10 +930,17 @@ export default class SchemaBrowser {
       if (element instanceof Schema) {
 
         const filterValue = this.filters.get(element.schema);
-        if (filterValue) {
+        if (this.search?.schema === toSchemaName(element.schema)) {
+          items.push(...this.search.groups);
+
+        } else if (filterValue) {
           const validSchemaName = Statement.noQuotes(element.schema);
-          const filteredObjects = await Schemas.getObjects(validSchemaName, AllSQLTypes, { filter: filterValue, sort: true });
-          items.push(...filteredObjects.map(obj => new SQLObject(obj)));
+          const groups = getSchemaItems(element.schema);
+          if (groups.length > 0) {
+            const types = groups.map(group => group.contextValue as SQLType);
+            const filteredObjects = await Schemas.getObjects(validSchemaName, types, { filter: filterValue, sort: true });
+            items.push(...this.groupMatches(groups, filteredObjects, filterValue));
+          }
 
         } else {
           // If no filter is provided, group objects by types
@@ -733,7 +950,7 @@ export default class SchemaBrowser {
 
       } else
         if (element instanceof SchemaItem) {
-          items.push(...await this.fetchData(element.schema, contextValue as SQLType, false));
+          items.push(...element.objects || await this.fetchData(element.schema, contextValue as SQLType, false));
         } else
           if (element instanceof SQLObject) {
             const type = element.type;
@@ -746,10 +963,14 @@ export default class SchemaBrowser {
       const config = getInstance().getConnection().getConfig();
       if (config) {
         const schemas = config[`databaseBrowserList`] || [];
+        this.schemaNodes.clear();
         schemas.sort((s1: string, s2: string) => s1.localeCompare(s2));
 
         for (const schema of schemas) {
-          items.push(new Schema(schema, this.filters.get(schema)));
+          const node = new Schema(schema);
+          this.updateNode(node);
+          this.schemaNodes.set(toSchemaName(schema), node);
+          items.push(node);
         }
       } else {
         items.push(new Schema(`No connection. Refresh when ready.`));
@@ -760,30 +981,48 @@ export default class SchemaBrowser {
   }
 }
 
-function updateSchemaNode(node: Schema, newFilterValue?: string) {
-  node.iconPath = new vscode.ThemeIcon(newFilterValue ? `filter` : `database`);
-  node.description = newFilterValue ? `(${newFilterValue})` : undefined;
+/** The catalog name of a schema, from the way it is written in the list of schemas */
+function toSchemaName(schema: string) {
+  return Statement.noQuotes(Statement.delimName(schema, true));
+}
+
+function updateSchemaNode(node: Schema, filterValue?: string, searchLabel?: string) {
+  node.iconPath = new vscode.ThemeIcon(searchLabel ? `search` : filterValue ? `filter` : `database`);
+  // Decides whether the button to clear the filter is shown
+  node.contextValue = searchLabel || filterValue ? `schemaFiltered` : `schema`;
+  node.description = searchLabel || (filterValue ? `(${filterValue})` : undefined);
+}
+
+interface ObjectSearch {
+  /** Catalog name of the schema */
+  schema: string;
+  text: string;
+  /** Shown next to the schema */
+  label: string;
+  /** Only the groups with matching objects */
+  groups: SchemaItem[];
 }
 
 class Schema extends vscode.TreeItem {
   schema: string;
-  constructor(name: string, currentFilterLabel?: string) {
+  constructor(name: string) {
     super(name, vscode.TreeItemCollapsibleState.Collapsed);
 
-    this.contextValue = `schema`;
     this.schema = name;
 
-    updateSchemaNode(this, currentFilterLabel);
+    updateSchemaNode(this);
   }
 }
 
 class SchemaItem extends vscode.TreeItem {
   schema: string;
+  /** Set for search results. Otherwise the objects are loaded when the group is expanded. */
+  objects?: SQLObject[];
   constructor(name: string, type: string, schema: string, icon: string) {
     super(name, vscode.TreeItemCollapsibleState.Collapsed);
 
     this.contextValue = type;
-    this.schema = Statement.noQuotes(Statement.delimName(schema, true));
+    this.schema = toSchemaName(schema);
     if (icon) this.iconPath = new vscode.ThemeIcon(icon);
   }
 }
@@ -824,7 +1063,9 @@ class SQLObject extends vscode.TreeItem {
     if (Schemas.isRoutineType(this.type)) {
       this.tooltip = new vscode.MarkdownString(`${Statement.prettyName(item.name)} ${item.specificName ? `(*${Statement.prettyName(item.specificName)}*)` : ``}`); // Name (Specific name)
     }
-    this.iconPath = itemIcons.get(type);
+    // A plain string would be taken as the path of an image
+    const icon = itemIcons.get(type);
+    this.iconPath = icon ? new ThemeIcon(icon) : undefined;
   }
 
   /**

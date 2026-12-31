@@ -56,6 +56,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Db2i> 
   const jobManagerTreeView = vscode.window.createTreeView(`jobManager`, { treeDataProvider: jobManagerView, showCollapseAll: true });
   const schemaBrowser = new SchemaBrowser(context);
   const schemaBrowserTreeView = vscode.window.createTreeView(`schemaBrowser`, { treeDataProvider: schemaBrowser, showCollapseAll: true });
+  schemaBrowser.treeView = schemaBrowserTreeView;
   const queryHistory = new QueryHistory(context);
   const queryHistoryTreeView = vscode.window.createTreeView(`queryHistory`, { treeDataProvider: queryHistory, showCollapseAll: true });
   const exampleBrowser = new ExampleBrowser(context);

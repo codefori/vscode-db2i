@@ -98,7 +98,7 @@ export const DatabaseSuite: TestSuite = {
     }},
 
     {name: `Schema filter test`, test: async () => {
-      const objects = await Database.getObjects(systemLibrary, AllSQLTypes, {filter: `emp`});
+      const objects = await Database.getObjects(systemLibrary, AllSQLTypes, {filter: `*emp*`});
 
       assert.notStrictEqual(objects.length, 0);
     }},
