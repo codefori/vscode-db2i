@@ -143,6 +143,130 @@
         "icon": "$(search)"
       },
       {
+        "command": "vscode-db2i.enableTrigger",
+        "title": "Enable Trigger",
+        "category": "Db2 for i",
+        "icon": "$(play)"
+      },
+      {
+        "command": "vscode-db2i.disableTrigger",
+        "title": "Disable Trigger...",
+        "category": "Db2 for i",
+        "icon": "$(circle-slash)"
+      },
+      {
+        "command": "vscode-db2i.enableConstraint",
+        "title": "Enable Constraint",
+        "category": "Db2 for i",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "vscode-db2i.disableConstraint",
+        "title": "Disable Constraint...",
+        "category": "Db2 for i",
+        "icon": "$(unlock)"
+      },
+      {
+        "command": "vscode-db2i.generateEnableConstraint",
+        "title": "Enable Constraint",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateDisableConstraint",
+        "title": "Disable Constraint",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.refreshMaterializedTable",
+        "title": "Refresh Materialized Table...",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateRefreshTable",
+        "title": "Refresh Table",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.changeSequenceValue",
+        "title": "Change Next Value...",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.alignSequence",
+        "title": "Align to Column...",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.changeSequenceCache",
+        "title": "Change Cache...",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateNextValue",
+        "title": "Next Value",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generatePreviousValue",
+        "title": "Previous Value",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateRestartSequence",
+        "title": "Change Next Value",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.changeVariableValue",
+        "title": "Change Value...",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateGetVariable",
+        "title": "Get Value",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateSetVariable",
+        "title": "Set Value",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateCreateStatement",
+        "title": "Create Statement",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateEnableTrigger",
+        "title": "Enable Trigger",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateDisableTrigger",
+        "title": "Disable Trigger",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.clearSchemaFilter",
+        "title": "Clear filter",
+        "category": "Db2 for i",
+        "icon": "$(search-stop)"
+      },
+      {
+        "command": "vscode-db2i.findSchemaObject",
+        "title": "Find Object...",
+        "category": "Db2 for i",
+        "icon": "$(search)",
+        "enablement": "code-for-ibmi:connected == true"
+      },
+      {
+        "command": "vscode-db2i.clearAllSchemaFilters",
+        "title": "Clear All Schema Filters",
+        "category": "Db2 for i",
+        "icon": "$(search-stop)",
+        "enablement": "vscode-db2i:schemaBrowserFiltered"
+      },
+      {
         "command": "vscode-db2i.mti.createIndex",
         "title": "Create Index...",
         "category": "Db2 for i"
@@ -178,26 +302,83 @@
       "generateSQLSubmenu": [
         {
           "command": "vscode-db2i.generateSQLWithConstraints",
+          "when": "viewItem =~ /^table(Materialized)?$/",
           "group": "1_generate"
         },
         {
           "command": "vscode-db2i.generateSQLWithoutConstraints",
+          "when": "viewItem =~ /^table(Materialized)?$/",
+          "group": "1_generate"
+        },
+        {
+          "command": "vscode-db2i.generateCreateStatement",
+          "when": "!(viewItem =~ /^table(Materialized)?$/)",
           "group": "1_generate"
         },
         {
           "command": "vscode-db2i.generateInsertStatement",
-          "when": "viewItem == table || viewItem == view",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view_[UD]*I/",
           "group": "2_dml@1"
         },
         {
           "command": "vscode-db2i.generateUpdateStatement",
-          "when": "viewItem == table || viewItem == view",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view_[ID]*U/",
           "group": "2_dml@2"
         },
         {
           "command": "vscode-db2i.generateDeleteStatement",
-          "when": "viewItem == table || viewItem == view",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view_[IU]*D/",
           "group": "2_dml@3"
+        },
+        {
+          "command": "vscode-db2i.generateEnableTrigger",
+          "when": "viewItem == triggerDisabled",
+          "group": "3_trigger@1"
+        },
+        {
+          "command": "vscode-db2i.generateEnableConstraint",
+          "when": "viewItem == constraintDisabled",
+          "group": "3_constraint@1"
+        },
+        {
+          "command": "vscode-db2i.generateDisableConstraint",
+          "when": "viewItem == constraintEnabled",
+          "group": "3_constraint@1"
+        },
+        {
+          "command": "vscode-db2i.generateRefreshTable",
+          "when": "viewItem == tableMaterialized",
+          "group": "3_refresh@1"
+        },
+        {
+          "command": "vscode-db2i.generateNextValue",
+          "when": "viewItem == sequence",
+          "group": "2_value@1"
+        },
+        {
+          "command": "vscode-db2i.generatePreviousValue",
+          "when": "viewItem == sequence",
+          "group": "2_value@2"
+        },
+        {
+          "command": "vscode-db2i.generateRestartSequence",
+          "when": "viewItem == sequence",
+          "group": "3_sequence@1"
+        },
+        {
+          "command": "vscode-db2i.generateGetVariable",
+          "when": "viewItem == variable",
+          "group": "2_value@1"
+        },
+        {
+          "command": "vscode-db2i.generateSetVariable",
+          "when": "viewItem == variable",
+          "group": "2_value@2"
+        },
+        {
+          "command": "vscode-db2i.generateDisableTrigger",
+          "when": "viewItem == triggerEnabled",
+          "group": "3_trigger@2"
         }
       ],
       "commandPalette": [
@@ -207,6 +388,90 @@
         },
         {
           "command": "vscode-db2i.setSchemaFilter",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.clearSchemaFilter",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.enableTrigger",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.disableTrigger",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.enableConstraint",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.disableConstraint",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateEnableConstraint",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateDisableConstraint",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.refreshMaterializedTable",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateRefreshTable",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.changeSequenceValue",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.alignSequence",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.changeSequenceCache",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateNextValue",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generatePreviousValue",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateRestartSequence",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.changeVariableValue",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateGetVariable",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateSetVariable",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateCreateStatement",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateEnableTrigger",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateDisableTrigger",
           "when": "never"
         },
         {
@@ -305,25 +570,110 @@
           "when": "view == schemaBrowser && vscode-db2i:manageSchemaBrowserEnabled"
         },
         {
-          "command": "vscode-db2i.filterDatabaseObjectTypes",
+          "command": "vscode-db2i.findSchemaObject",
           "group": "navigation@1",
           "when": "view == schemaBrowser"
         },
         {
-          "command": "vscode-db2i.refreshSchemaBrowser",
+          "command": "vscode-db2i.clearAllSchemaFilters",
+          "group": "navigation@1",
+          "when": "view == schemaBrowser && vscode-db2i:schemaBrowserFiltered"
+        },
+        {
+          "command": "vscode-db2i.filterDatabaseObjectTypes",
           "group": "navigation@2",
+          "when": "view == schemaBrowser"
+        },
+        {
+          "command": "vscode-db2i.refreshSchemaBrowser",
+          "group": "navigation@3",
           "when": "view == schemaBrowser"
         }
       ],
       "view/item/context": [
         {
+          "command": "vscode-db2i.findSchemaObject",
+          "when": "view == schemaBrowser && viewItem =~ /^schema(Filtered)?$/",
+          "group": "db2@0"
+        },
+        {
           "command": "vscode-db2i.setSchemaFilter",
-          "when": "viewItem == schema",
+          "when": "viewItem =~ /^schema(Filtered)?$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "vscode-db2i.clearSchemaFilter",
+          "when": "viewItem == schemaFiltered",
+          "group": "inline@2"
+        },
+        {
+          "command": "vscode-db2i.enableTrigger",
+          "when": "viewItem == triggerDisabled",
           "group": "inline"
         },
         {
+          "command": "vscode-db2i.enableTrigger",
+          "when": "viewItem == triggerDisabled",
+          "group": "db2@1"
+        },
+        {
+          "command": "vscode-db2i.disableTrigger",
+          "when": "viewItem == triggerEnabled",
+          "group": "inline"
+        },
+        {
+          "command": "vscode-db2i.disableTrigger",
+          "when": "viewItem == triggerEnabled",
+          "group": "db2@1"
+        },
+        {
+          "command": "vscode-db2i.enableConstraint",
+          "when": "viewItem == constraintDisabled",
+          "group": "inline"
+        },
+        {
+          "command": "vscode-db2i.enableConstraint",
+          "when": "viewItem == constraintDisabled",
+          "group": "db2@1"
+        },
+        {
+          "command": "vscode-db2i.disableConstraint",
+          "when": "viewItem == constraintEnabled",
+          "group": "inline"
+        },
+        {
+          "command": "vscode-db2i.disableConstraint",
+          "when": "viewItem == constraintEnabled",
+          "group": "db2@1"
+        },
+        {
+          "command": "vscode-db2i.refreshMaterializedTable",
+          "when": "viewItem == tableMaterialized",
+          "group": "db2@1"
+        },
+        {
+          "command": "vscode-db2i.changeSequenceValue",
+          "when": "viewItem == sequence",
+          "group": "db2@1.1"
+        },
+        {
+          "command": "vscode-db2i.alignSequence",
+          "when": "viewItem == sequence",
+          "group": "db2@1.2"
+        },
+        {
+          "command": "vscode-db2i.changeSequenceCache",
+          "when": "viewItem == sequence",
+          "group": "db2@1.3"
+        },
+        {
+          "command": "vscode-db2i.changeVariableValue",
+          "when": "viewItem == variable",
+          "group": "db2@1"
+        },
+        {
           "command": "vscode-db2i.getResultSet",
-          "when": "viewItem == table || viewItem == view || viewItem == alias",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == alias",
           "group": "inline"
         },
         {
@@ -333,72 +683,72 @@
         },
         {
           "submenu": "generateSQLSubmenu",
-          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == mask || viewItem == constraint || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem == trigger || viewItem == type",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == alias || viewItem == mask || viewItem =~ /^constraint(Enabled|Disabled)?$/ || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type",
           "group": "db2@2"
         },
         {
           "command": "vscode-db2i.removeSchemaFromSchemaBrowser",
-          "when": "view == schemaBrowser && viewItem == schema",
+          "when": "view == schemaBrowser && viewItem =~ /^schema(Filtered)?$/",
           "group": "db2@3"
         },
         {
           "command": "vscode-db2i.getRelatedObjects",
-          "when": "viewItem == table",
+          "when": "viewItem =~ /^table(Materialized)?$/",
           "group": "db2workWith@1"
         },
         {
           "command": "vscode-db2i.getIndexes",
-          "when": "viewItem == table",
+          "when": "viewItem =~ /^table(Materialized)?$/",
           "group": "db2workWith@2"
         },
         {
           "command": "vscode-db2i.mtiActions",
-          "when": "viewItem == table || viewItem == schema",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^schema(Filtered)?$/",
           "group": "db2workWith@3"
         },
         {
           "command": "vscode-db2i.getAuthorities",
-          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == receiver || viewItem == journal || viewItem == sequence || viewItem == package || viewItem == trigger || viewItem == type || viewItem == logical",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == alias || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == receiver || viewItem == journal || viewItem == sequence || viewItem == package || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type || viewItem == logical",
           "group": "db2workWith@5"
         },
         {
           "command": "vscode-db2i.getObjectLocks",
-          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == sequence || viewItem == package || viewItem == trigger || viewItem == type || viewItem == logical",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == alias || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == sequence || viewItem == package || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type || viewItem == logical",
           "group": "db2workWith@6"
         },
         {
           "command": "vscode-db2i.getRecordLocks",
-          "when": "viewItem == table",
+          "when": "viewItem =~ /^table(Materialized)?$/",
           "group": "db2workWith@7"
         },
         {
           "command": "vscode-db2i.clearData",
-          "when": "viewItem == table",
+          "when": "viewItem =~ /^table(Materialized)?$/",
           "group": "db2data@1"
         },
         {
           "command": "vscode-db2i.copyData",
-          "when": "viewItem == table || viewItem == view",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/",
           "group": "db2data@2"
         },
         {
           "command": "vscode-db2i.deleteObject",
-          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == mask || viewItem == constraint || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem == package || viewItem == trigger || viewItem == type || viewItem == logical",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == alias || viewItem == mask || viewItem =~ /^constraint(Enabled|Disabled)?$/ || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem == package || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type || viewItem == logical",
           "group": "db2data@3"
         },
         {
           "command": "vscode-db2i.renameObject",
-          "when": "viewItem == table || viewItem == view || viewItem == index || viewItem == logical",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == index || viewItem == logical",
           "group": "db2data@4"
         },
         {
           "command": "vscode-db2i.advisedIndexes",
-          "when": "viewItem == table || viewItem == schema",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^schema(Filtered)?$/",
           "group": "db2idxAdv@1"
         },
         {
           "command": "vscode-db2i.clearAdvisedIndexes",
-          "when": "viewItem == table || viewItem == schema",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^schema(Filtered)?$/",
           "group": "db2idxAdv@2"
         }
       ],

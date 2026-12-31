@@ -3,10 +3,38 @@ import path from "path";
 import { getInstance } from "../base";
 import { JobManager } from "../config";
 import { BasicSQLObject, ResolvedSqlObject } from "../types";
+import { ConstraintDetails } from "./constraint";
+import { BasicColumnType,getFilterClause, PartStatementInfo } from "./filter";
+import { SequenceDetails } from "./sequence";
 import Statement from "./statement";
+import { VariableDetails } from "./variable";
 
 export type SQLType = "schemas" | "tables" | "views" | "aliases" | "masks" | "constraints" | "functions" | "variables" | "indexes" | "procedures" | "receivers" | "journals" | "permissions" | "sequences" | "packages" | "triggers" | "types" | "logicals";
-export type PageData = { filter?: string, offset?: number, limit?: number, sort?: boolean };
+/** `viewOperations` also finds out which views accept INSERT, UPDATE and DELETE, which takes additional lookups */
+export type PageData = { filter?: string, offset?: number, limit?: number, sort?: boolean, viewOperations?: boolean };
+
+/**
+ * The initials of the operations a view of SYSTABLES T accepts, which can be repeated.
+ * They come from the view itself, or from its INSTEAD OF triggers.
+ */
+const VIEW_OPERATIONS = [
+  `coalesce((select`,
+  `case when V.IS_INSERTABLE_INTO = 'YES' then 'I' else '' end concat`,
+  `case when V.IS_UPDATABLE = 'Y' then 'U' else '' end concat`,
+  `case when V.IS_DELETABLE = 'Y' then 'D' else '' end`,
+  `from QSYS2.SYSVIEWS V where V.TABLE_SCHEMA = T.TABLE_SCHEMA and V.TABLE_NAME = T.TABLE_NAME), '') concat`,
+  `coalesce((select`,
+  `coalesce(max(case when G.EVENT_MANIPULATION in ('INSERT', 'MULTI') then 'I' end), '') concat`,
+  `coalesce(max(case when G.EVENT_MANIPULATION in ('UPDATE', 'MULTI') then 'U' end), '') concat`,
+  `coalesce(max(case when G.EVENT_MANIPULATION in ('DELETE', 'MULTI') then 'D' end), '')`,
+  `from QSYS2.SYSTRIGGERS G where G.EVENT_OBJECT_SCHEMA = T.TABLE_SCHEMA and G.EVENT_OBJECT_TABLE = T.TABLE_NAME and G.ACTION_TIMING = 'INSTEAD'), '')`,
+].join(` `);
+
+/**
+ * Y or N for enabled and disabled, and P for enabled but in check pending: there are rows which might not respect it.
+ * Empty when it cannot be changed: primary and unique keys, or foreign keys without their parent table.
+ */
+const CONSTRAINT_STATE = `case when CONSTRAINT_TYPE not in ('FOREIGN KEY', 'CHECK') then '' when CHECK_PENDING = 'YES' then 'P' when ENABLED = 'YES' then 'Y' when ENABLED = 'NO' then 'N' else '' end`;
 
 const typeMap = {
   'tables': [`T`, `P`, `M`],
@@ -35,37 +63,6 @@ export const InternalTypes: { [t: string]: string } = {
   "triggers": `trigger`,
   "types": `type`,
   "logicals": `logical`
-}
-
-export const SQL_ESCAPE_CHAR = `\\`;
-
-type BasicColumnType = string | number;
-interface PartStatementInfo { clause: string, parameters: BasicColumnType[] };
-
-function getFilterClause(againstColumn: string, filter?: string, noAnd?: boolean): PartStatementInfo {
-  if (!filter) {
-    return { clause: ``, parameters: [] };
-  }
-
-  let clause = `${noAnd ? '' : 'AND'} UPPER(${againstColumn})`;
-  let parameters: BasicColumnType[] = [];
-
-  if (filter.endsWith(`*`)) {
-    clause += ` LIKE ? CONCAT '%'`;
-    parameters.push(filter.slice(0, -1).toUpperCase());
-  } else {
-    clause += ` LIKE '%' CONCAT ? CONCAT '%'`;
-    parameters.push(filter.toUpperCase());
-  }
-
-  if (filter.indexOf('\\') >= 0) {
-    clause += ` ESCAPE '\\'`;
-  }
-
-  return {
-    clause,
-    parameters
-  };
 }
 
 export interface ObjectReference { name: string, schema?: string };
@@ -250,7 +247,7 @@ export default class Schemas {
     let filter: PartStatementInfo;
 
     // If there are multiple types, we build a union. It's important that the ordering of the columns in the selects are consistant:
-    // OBJ_TYPE, TABLE_TYPE, CONSTRAINT_TYPE, NAME, TEXT, SYS_NAME, SYS_SCHEMA, SPECNAME, BASE_SCHEMA, BASE_OBJ
+    // OBJ_TYPE, TABLE_TYPE, CONSTRAINT_TYPE, NAME, TEXT, SYS_NAME, SYS_SCHEMA, SPECNAME, BASE_SCHEMA, BASE_OBJ, ENABLED, DML
 
     for (const type of types) {
       switch (type) {
@@ -258,7 +255,7 @@ export default class Schemas {
           selects.push(
             [
               ``,
-              `SELECT '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, OBJLONGNAME AS NAME, '' as TEXT, OBJNAME AS SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, '' as BASE_SCHEMA, '' as BASE_OBJ`,
+              `SELECT '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, OBJLONGNAME AS NAME, '' as TEXT, OBJNAME AS SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, '' as BASE_SCHEMA, '' as BASE_OBJ, '' as ENABLED, '' as DML`,
               `FROM TABLE(QSYS2.OBJECT_STATISTICS('*ALLSIMPLE', 'LIB')) Z`,
               details.filter
                 ? `where UPPER(OBJLONGNAME) = ? or UPPER(OBJNAME) = ?`
@@ -278,8 +275,8 @@ export default class Schemas {
           filter = getFilterClause(`TABLE_NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, TABLE_TYPE as TABLE_TYPE, '' as CONSTRAINT_TYPE, TABLE_NAME as NAME, TABLE_TEXT as TEXT, SYSTEM_TABLE_NAME as SYS_NAME, SYSTEM_TABLE_SCHEMA as SYS_SCHEMA, '' as SPECNAME, BASE_TABLE_SCHEMA as BASE_SCHEMA, BASE_TABLE_NAME as BASE_OBJ`,
-              `from QSYS2.SYSTABLES`,
+              `select '${type}' as OBJ_TYPE, TABLE_TYPE as TABLE_TYPE, '' as CONSTRAINT_TYPE, TABLE_NAME as NAME, TABLE_TEXT as TEXT, SYSTEM_TABLE_NAME as SYS_NAME, SYSTEM_TABLE_SCHEMA as SYS_SCHEMA, '' as SPECNAME, BASE_TABLE_SCHEMA as BASE_SCHEMA, BASE_TABLE_NAME as BASE_OBJ, '' as ENABLED, ${type === `views` && details.viewOperations ? VIEW_OPERATIONS : `''`} as DML`,
+              `from QSYS2.SYSTABLES T`,
               `where TABLE_SCHEMA = ? and TABLE_TYPE in (${typeMap[type]
                 .map((item) => `'${item}'`)
                 .join(`, `)}) ${filter.clause}`,
@@ -293,7 +290,7 @@ export default class Schemas {
           filter = getFilterClause(`NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, NAME as NAME, COALESCE(LABEL, '') as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, TABLE_SCHEMA as BASE_SCHEMA, TABLE_NAME as BASE_OBJ`,
+              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, NAME as NAME, COALESCE(LABEL, '') as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, TABLE_SCHEMA as BASE_SCHEMA, TABLE_NAME as BASE_OBJ, '' as ENABLED, '' as DML`,
               `from QSYS2.SYSCONTROLS`,
               `where SCHEMA = ? AND CONTROL_TYPE = 'M' ${filter.clause}`,
             ].join(` `)
@@ -306,7 +303,7 @@ export default class Schemas {
           filter = getFilterClause(`CONSTRAINT_NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, CONSTRAINT_TYPE as CONSTRAINT_TYPE, CONSTRAINT_NAME as NAME, CONSTRAINT_TEXT as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, TABLE_SCHEMA as BASE_SCHEMA, TABLE_NAME as BASE_OBJ`,
+              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, CONSTRAINT_TYPE as CONSTRAINT_TYPE, CONSTRAINT_NAME as NAME, CONSTRAINT_TEXT as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, TABLE_SCHEMA as BASE_SCHEMA, TABLE_NAME as BASE_OBJ, ${CONSTRAINT_STATE} as ENABLED, '' as DML`,
               `from QSYS2.SYSCST`,
               `where CONSTRAINT_SCHEMA = ? ${filter.clause}`,
             ].join(` `)
@@ -319,7 +316,7 @@ export default class Schemas {
           filter = getFilterClause(`ROUTINE_NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, ROUTINE_NAME as NAME, coalesce(ROUTINE_TEXT, LONG_COMMENT) as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, SPECIFIC_NAME as SPECNAME, '' as BASE_SCHEMA, '' as BASE_OBJ`,
+              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, ROUTINE_NAME as NAME, coalesce(ROUTINE_TEXT, LONG_COMMENT) as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, SPECIFIC_NAME as SPECNAME, '' as BASE_SCHEMA, '' as BASE_OBJ, '' as ENABLED, '' as DML`,
               `from QSYS2.SYSFUNCS`,
               `where ROUTINE_SCHEMA = ? ${filter.clause} and FUNCTION_ORIGIN in ('E','U')`,
             ].join(` `)
@@ -332,7 +329,7 @@ export default class Schemas {
           filter = getFilterClause(`VARIABLE_NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, VARIABLE_NAME as NAME, VARIABLE_TEXT as TEXT, SYSTEM_VAR_NAME as SYS_NAME, SYSTEM_VAR_SCHEMA as SYS_SCHEMA, '' as SPECNAME, '' as BASE_SCHEMA, '' as BASE_OBJ`,
+              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, VARIABLE_NAME as NAME, VARIABLE_TEXT as TEXT, SYSTEM_VAR_NAME as SYS_NAME, SYSTEM_VAR_SCHEMA as SYS_SCHEMA, '' as SPECNAME, '' as BASE_SCHEMA, '' as BASE_OBJ, '' as ENABLED, '' as DML`,
               `from QSYS2.SYSVARIABLES`,
               `where VARIABLE_SCHEMA = ? ${filter.clause}`,
             ].join(` `)
@@ -345,7 +342,7 @@ export default class Schemas {
           filter = getFilterClause(`INDEX_NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, INDEX_NAME as NAME, INDEX_TEXT as TEXT, SYSTEM_INDEX_NAME as SYS_NAME, SYSTEM_INDEX_SCHEMA as SYS_SCHEMA, '' as SPECNAME, TABLE_SCHEMA as BASE_SCHEMA, TABLE_NAME as BASE_OBJ`,
+              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, INDEX_NAME as NAME, INDEX_TEXT as TEXT, SYSTEM_INDEX_NAME as SYS_NAME, SYSTEM_INDEX_SCHEMA as SYS_SCHEMA, '' as SPECNAME, TABLE_SCHEMA as BASE_SCHEMA, TABLE_NAME as BASE_OBJ, '' as ENABLED, '' as DML`,
               `from QSYS2.SYSINDEXES`,
               `where INDEX_SCHEMA = ? ${filter.clause}`,
             ].join(` `)
@@ -358,7 +355,7 @@ export default class Schemas {
           filter = getFilterClause(`ROUTINE_NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, ROUTINE_NAME as NAME, ROUTINE_TEXT as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, SPECIFIC_NAME as SPECNAME, '' as BASE_SCHEMA, '' as BASE_OBJ`,
+              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, ROUTINE_NAME as NAME, ROUTINE_TEXT as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, SPECIFIC_NAME as SPECNAME, '' as BASE_SCHEMA, '' as BASE_OBJ, '' as ENABLED, '' as DML`,
               `from QSYS2.SYSPROCS`,
               `where ROUTINE_SCHEMA = ? ${filter.clause}`,
             ].join(` `)
@@ -371,7 +368,7 @@ export default class Schemas {
           filter = getFilterClause(`JOURNAL_RECEIVER_NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, JOURNAL_RECEIVER_NAME as NAME, DESCRIPTIVE_TEXT as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, JOURNAL_LIBRARY as BASE_SCHEMA, JOURNAL_NAME as BASE_OBJ`,
+              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, JOURNAL_RECEIVER_NAME as NAME, DESCRIPTIVE_TEXT as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, JOURNAL_LIBRARY as BASE_SCHEMA, JOURNAL_NAME as BASE_OBJ, '' as ENABLED, '' as DML`,
               `from QSYS2.JOURNAL_RECEIVER_INFO`,
               `where JOURNAL_RECEIVER_LIBRARY = ? ${filter.clause}`,
             ].join(` `)
@@ -384,7 +381,7 @@ export default class Schemas {
           filter = getFilterClause(`JOURNAL_NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, JOURNAL_NAME as NAME, JOURNAL_TEXT as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, JOURNAL_LIBRARY as BASE_SCHEMA, ATTACHED_JOURNAL_RECEIVER_NAME as BASE_OBJ`,
+              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, JOURNAL_NAME as NAME, JOURNAL_TEXT as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, JOURNAL_LIBRARY as BASE_SCHEMA, ATTACHED_JOURNAL_RECEIVER_NAME as BASE_OBJ, '' as ENABLED, '' as DML`,
               `from QSYS2.JOURNAL_INFO`,
               `where JOURNAL_LIBRARY = ? ${filter.clause}`,
             ].join(` `)
@@ -397,7 +394,7 @@ export default class Schemas {
           filter = getFilterClause(`NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, NAME as NAME, COALESCE(LABEL, '') as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, TABLE_SCHEMA as BASE_SCHEMA, TABLE_NAME as BASE_OBJ`,
+              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, NAME as NAME, COALESCE(LABEL, '') as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, TABLE_SCHEMA as BASE_SCHEMA, TABLE_NAME as BASE_OBJ, '' as ENABLED, '' as DML`,
               `from QSYS2.SYSCONTROLS`,
               `where SCHEMA = ? and CONTROL_TYPE = 'R' ${filter.clause}`,
             ].join(` `)
@@ -410,7 +407,7 @@ export default class Schemas {
           filter = getFilterClause(`SEQUENCE_NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, SEQUENCE_NAME as NAME, SEQUENCE_TEXT as TEXT, SYSTEM_SEQ_NAME as SYS_NAME, SYSTEM_SEQ_SCHEMA as SYS_SCHEMA, '' as SPECNAME, '' as BASE_SCHEMA, '' as BASE_OBJ`,
+              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, SEQUENCE_NAME as NAME, SEQUENCE_TEXT as TEXT, SYSTEM_SEQ_NAME as SYS_NAME, SYSTEM_SEQ_SCHEMA as SYS_SCHEMA, '' as SPECNAME, '' as BASE_SCHEMA, '' as BASE_OBJ, '' as ENABLED, '' as DML`,
               `from QSYS2.SYSSEQUENCES`,
               `where SEQUENCE_SCHEMA = ? ${filter.clause}`,
             ].join(` `)
@@ -423,7 +420,7 @@ export default class Schemas {
           filter = getFilterClause(`PACKAGE_NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, PACKAGE_NAME as NAME, PACKAGE_TEXT as TEXT, SYSTEM_PACKAGE_NAME as SYS_NAME, SYSTEM_PACKAGE_SCHEMA as SYS_SCHEMA, '' as SPECNAME, PACKAGE_SCHEMA as BASE_SCHEMA, PROGRAM_NAME as BASE_OBJ`,
+              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, PACKAGE_NAME as NAME, PACKAGE_TEXT as TEXT, SYSTEM_PACKAGE_NAME as SYS_NAME, SYSTEM_PACKAGE_SCHEMA as SYS_SCHEMA, '' as SPECNAME, PACKAGE_SCHEMA as BASE_SCHEMA, PROGRAM_NAME as BASE_OBJ, '' as ENABLED, '' as DML`,
               `from QSYS2.SYSPACKAGE`,
               `where PACKAGE_SCHEMA = ? ${filter.clause}`,
             ].join(` `)
@@ -436,7 +433,7 @@ export default class Schemas {
           filter = getFilterClause(`TRIGGER_NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, TRIGGER_NAME as NAME, TRIGGER_TEXT as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, EVENT_OBJECT_SCHEMA as BASE_SCHEMA, EVENT_OBJECT_TABLE as BASE_OBJ`,
+              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, TRIGGER_NAME as NAME, TRIGGER_TEXT as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, EVENT_OBJECT_SCHEMA as BASE_SCHEMA, EVENT_OBJECT_TABLE as BASE_OBJ, ENABLED as ENABLED, '' as DML`,
               `from QSYS2.SYSTRIGGERS`,
               `where TRIGGER_SCHEMA = ? ${filter.clause}`,
             ].join(` `)
@@ -449,7 +446,7 @@ export default class Schemas {
           filter = getFilterClause(`USER_DEFINED_TYPE_NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, USER_DEFINED_TYPE_NAME as NAME, TYPE_TEXT as TEXT, SYSTEM_TYPE_NAME as SYS_NAME, SYSTEM_TYPE_SCHEMA as SYS_SCHEMA, '' as SPECNAME, '' as BASE_SCHEMA, '' as BASE_OBJ`,
+              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, '' as CONSTRAINT_TYPE, USER_DEFINED_TYPE_NAME as NAME, TYPE_TEXT as TEXT, SYSTEM_TYPE_NAME as SYS_NAME, SYSTEM_TYPE_SCHEMA as SYS_SCHEMA, '' as SPECNAME, '' as BASE_SCHEMA, '' as BASE_OBJ, '' as ENABLED, '' as DML`,
               `from QSYS2.SYSTYPES`,
               `where USER_DEFINED_TYPE_SCHEMA = ? ${filter.clause}`,
             ].join(` `)
@@ -497,6 +494,9 @@ export default class Schemas {
         schema: object.BASE_SCHEMA || undefined,
         name: object.BASE_OBJ || undefined,
       },
+      enabled: object.ENABLED ? [`Y`, `P`].includes(object.ENABLED) : undefined,
+      checkPending: object.ENABLED === `P`,
+      operations: object.DML ? [`I`, `U`, `D`].filter(operation => object.DML.includes(operation)).join(``) : undefined,
     }));
   }
 
@@ -577,6 +577,69 @@ export default class Schemas {
       `ALTER TABLE ${schema}.${table} DROP ${constraintType === 'PRIMARY KEY' ? constraintType : `${constraintType} ${schema}.${name}`}` :
       `DROP ${(this.isRoutineType(type) ? "SPECIFIC " : "") + type} IF EXISTS ${schema}.${name}`;
     await getInstance().getContent().runSQL(query);
+  }
+
+  /** Works for both SQL and native triggers */
+  static getTriggerStateStatement(schema: string, name: string, enabled: boolean): string {
+    return `ALTER TRIGGER ${Statement.delimName(schema)}.${Statement.delimName(name)} ${enabled ? `ENABLE` : `DISABLE`}`;
+  }
+
+  static async setTriggerEnabled(schema: string, name: string, enabled: boolean): Promise<void> {
+    await getInstance().getContent().runSQL(this.getTriggerStateStatement(schema, name, enabled));
+  }
+
+  static async getConstraintDetails(schema: string, name: string): Promise<ConstraintDetails | undefined> {
+    const [row] = await JobManager.runSQL<any>(
+      `select SYSTEM_TABLE_SCHEMA, SYSTEM_TABLE_NAME, CHECK_PENDING from QSYS2.SYSCST where CONSTRAINT_SCHEMA = ? and CONSTRAINT_NAME = ?`,
+      { parameters: [schema, name] }
+    );
+
+    return row ? {
+      name,
+      systemTableSchema: row.SYSTEM_TABLE_SCHEMA.trim(),
+      systemTableName: row.SYSTEM_TABLE_NAME.trim(),
+      checkPending: row.CHECK_PENDING === `YES`,
+    } : undefined;
+  }
+
+  /** Only reads the catalog, so no value of the sequence is used */
+  static async getSequenceDetails(schema: string, name: string): Promise<SequenceDetails | undefined> {
+    const [row] = await JobManager.runSQL<any>([
+      `select varchar("START") as START_VALUE, varchar("INCREMENT") as INCREMENT_VALUE,`,
+      `varchar(MINIMUM_VALUE) as MIN_VALUE, varchar(MAXIMUM_VALUE) as MAX_VALUE,`,
+      `CYCLE_OPTION as CYCLES, "CACHE" as CACHE_SIZE, varchar(MAXASSIGNEDVAL) as LAST_RESERVED`,
+      `from QSYS2.SYSSEQUENCES where SEQUENCE_SCHEMA = ? and SEQUENCE_NAME = ?`,
+    ].join(` `), { parameters: [schema, name] });
+
+    return row ? {
+      start: row.START_VALUE,
+      increment: row.INCREMENT_VALUE,
+      minimum: row.MIN_VALUE,
+      maximum: row.MAX_VALUE,
+      cycle: row.CYCLES === `YES`,
+      cache: Number(row.CACHE_SIZE),
+      lastReserved: row.LAST_RESERVED ?? undefined,
+    } : undefined;
+  }
+
+  /** Only reads the catalog, so the default of the variable is not evaluated */
+  static async getVariableDetails(schema: string, name: string): Promise<VariableDetails | undefined> {
+    const [row] = await JobManager.runSQL<any>([
+      `select DATA_TYPE, "LENGTH" as TYPE_LENGTH, NUMERIC_SCALE, DATETIME_PRECISION, READONLY,`,
+      `USER_DEFINED_TYPE_SCHEMA as UDT_SCHEMA, USER_DEFINED_TYPE_NAME as UDT_NAME,`,
+      `cast("DEFAULT" as varchar(4000)) as DEFAULT_EXPRESSION`,
+      `from QSYS2.SYSVARIABLES where VARIABLE_SCHEMA = ? and VARIABLE_NAME = ?`,
+    ].join(` `), { parameters: [schema, name] });
+
+    return row ? {
+      dataType: row.DATA_TYPE,
+      length: Number(row.TYPE_LENGTH),
+      scale: row.NUMERIC_SCALE ?? undefined,
+      timestampPrecision: row.DATETIME_PRECISION ?? undefined,
+      distinctType: row.UDT_NAME ? `${Statement.delimName(row.UDT_SCHEMA)}.${Statement.delimName(row.UDT_NAME)}` : undefined,
+      defaultExpression: row.DEFAULT_EXPRESSION?.trim() || undefined,
+      readOnly: row.READONLY === `S`,
+    } : undefined;
   }
 
   static async renameObject(
