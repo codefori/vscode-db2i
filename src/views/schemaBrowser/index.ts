@@ -383,6 +383,13 @@ export default class SchemaBrowser {
         }
       }),
 
+      vscode.commands.registerCommand(`vscode-db2i.enableTrigger`, (object?: SQLObject) => this.setTriggerEnabled(object, true)),
+      vscode.commands.registerCommand(`vscode-db2i.disableTrigger`, (object?: SQLObject) => this.setTriggerEnabled(object, false)),
+      // Same as generateSQL, with a title that fits in the submenu
+      vscode.commands.registerCommand(`vscode-db2i.generateCreateStatement`, (object?: SQLObject) => vscode.commands.executeCommand(`vscode-db2i.generateSQL`, object)),
+      vscode.commands.registerCommand(`vscode-db2i.generateEnableTrigger`, (object?: SQLObject) => this.openTriggerStateStatement(object, true)),
+      vscode.commands.registerCommand(`vscode-db2i.generateDisableTrigger`, (object?: SQLObject) => this.openTriggerStateStatement(object, false)),
+
       vscode.commands.registerCommand(`vscode-db2i.renameObject`, async (object: SQLObject) => {
         if (object) {
           const name = await vscode.window.showInputBox({
@@ -690,6 +697,40 @@ export default class SchemaBrowser {
   private updateNode(node: Schema) {
     const search = this.search?.schema === toSchemaName(node.schema) ? this.search : undefined;
     updateSchemaNode(node, this.filters.get(node.schema), search?.label);
+  }
+
+  private async setTriggerEnabled(object: SQLObject | undefined, enabled: boolean) {
+    if (!object) return;
+
+    // The changes made while a trigger is disabled are never seen by it, so ask first
+    if (!enabled) {
+      const table = `${object.basedOn.schema}.${object.basedOn.name}`;
+      const result = await vscode.window.showWarningMessage(`Are you sure you want to disable ${object.name}? It will not run for changes made to ${table} until it is enabled again.`, {
+        modal: true,
+      }, 'Yes', 'No');
+      if (result !== 'Yes') return;
+    }
+
+    try {
+      await vscode.window.withProgress({
+        location: vscode.ProgressLocation.Notification,
+        title: `${enabled ? `Enabling` : `Disabling`} ${object.name}...`
+      }, () => Schemas.setTriggerEnabled(object.schema, object.name, enabled));
+
+      vscode.window.showInformationMessage(`${object.name} ${enabled ? `enabled` : `disabled`}`);
+      await this.refreshKeepingFilters();
+    } catch (e: any) {
+      vscode.window.showErrorMessage(e.message);
+    }
+  }
+
+  /** Opens a new SQL editor with the statement to enable or disable the trigger. It is not executed. */
+  private async openTriggerStateStatement(object: SQLObject | undefined, enabled: boolean) {
+    if (object) {
+      const content = `${Schemas.getTriggerStateStatement(object.schema, object.name, enabled)};`;
+      const textDoc = await vscode.workspace.openTextDocument({ language: `sql`, content });
+      await vscode.window.showTextDocument(textDoc);
+    }
   }
 
   /** Opens a new SQL editor with an INSERT, UPDATE or DELETE statement for the object. It is not executed. */
@@ -1066,6 +1107,16 @@ class SQLObject extends vscode.TreeItem {
     // A plain string would be taken as the path of an image
     const icon = itemIcons.get(type);
     this.iconPath = icon ? new ThemeIcon(icon) : undefined;
+
+    if (type === `trigger` && item.enabled !== undefined) {
+      const state = item.enabled ? `enabled` : `disabled`;
+      // Decides which of the enable and disable actions is shown
+      this.contextValue = item.enabled ? `triggerEnabled` : `triggerDisabled`;
+      this.tooltip = `${Statement.prettyName(item.name)} (${state})\n${Statement.prettyName(item.basedOn.schema)}.${Statement.prettyName(item.basedOn.name)}`;
+      if (!item.enabled) {
+        this.iconPath = new ThemeIcon(`circle-slash`, new vscode.ThemeColor(`disabledForeground`));
+      }
+    }
   }
 
   /**

@@ -55,6 +55,8 @@ export interface BasicSQLObject {
     schema: string;
     name: string;
   }
+  /** Only applies to triggers */
+  enabled?: boolean;
 }
 
 export interface CPYFOptions {

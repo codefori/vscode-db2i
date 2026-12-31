@@ -737,6 +737,33 @@
         "icon": "$(search)"
       },
       {
+        "command": "vscode-db2i.enableTrigger",
+        "title": "Enable Trigger",
+        "category": "Db2 for i",
+        "icon": "$(play)"
+      },
+      {
+        "command": "vscode-db2i.disableTrigger",
+        "title": "Disable Trigger...",
+        "category": "Db2 for i",
+        "icon": "$(circle-slash)"
+      },
+      {
+        "command": "vscode-db2i.generateCreateStatement",
+        "title": "Create Statement",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateEnableTrigger",
+        "title": "Enable Trigger",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateDisableTrigger",
+        "title": "Disable Trigger",
+        "category": "Db2 for i"
+      },
+      {
         "command": "vscode-db2i.clearSchemaFilter",
         "title": "Clear filter",
         "category": "Db2 for i",
@@ -1266,6 +1293,26 @@
           "when": "never"
         },
         {
+          "command": "vscode-db2i.enableTrigger",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.disableTrigger",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateCreateStatement",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateEnableTrigger",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateDisableTrigger",
+          "when": "never"
+        },
+        {
           "command": "vscode-db2i.generateSQL",
           "when": "never"
         },
@@ -1512,10 +1559,17 @@
       "generateSQLSubmenu": [
         {
           "command": "vscode-db2i.generateSQLWithConstraints",
+          "when": "viewItem == table",
           "group": "1_generate"
         },
         {
           "command": "vscode-db2i.generateSQLWithoutConstraints",
+          "when": "viewItem == table",
+          "group": "1_generate"
+        },
+        {
+          "command": "vscode-db2i.generateCreateStatement",
+          "when": "viewItem != table",
           "group": "1_generate"
         },
         {
@@ -1532,6 +1586,16 @@
           "command": "vscode-db2i.generateDeleteStatement",
           "when": "viewItem == table || viewItem == view",
           "group": "2_dml@3"
+        },
+        {
+          "command": "vscode-db2i.generateEnableTrigger",
+          "when": "viewItem =~ /^trigger(Enabled|Disabled)?$/",
+          "group": "3_trigger@1"
+        },
+        {
+          "command": "vscode-db2i.generateDisableTrigger",
+          "when": "viewItem =~ /^trigger(Enabled|Disabled)?$/",
+          "group": "3_trigger@2"
         }
       ],
       "view/title": [
@@ -1768,6 +1832,26 @@
           "group": "inline@2"
         },
         {
+          "command": "vscode-db2i.enableTrigger",
+          "when": "viewItem == triggerDisabled",
+          "group": "inline"
+        },
+        {
+          "command": "vscode-db2i.enableTrigger",
+          "when": "viewItem == triggerDisabled",
+          "group": "db2@1"
+        },
+        {
+          "command": "vscode-db2i.disableTrigger",
+          "when": "viewItem == triggerEnabled",
+          "group": "inline"
+        },
+        {
+          "command": "vscode-db2i.disableTrigger",
+          "when": "viewItem == triggerEnabled",
+          "group": "db2@1"
+        },
+        {
           "command": "vscode-db2i.getResultSet",
           "when": "viewItem == table || viewItem == view || viewItem == alias",
           "group": "inline"
@@ -1779,7 +1863,7 @@
         },
         {
           "submenu": "generateSQLSubmenu",
-          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == mask || viewItem == constraint || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem == trigger || viewItem == type",
+          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == mask || viewItem == constraint || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type",
           "group": "db2@2"
         },
         {
@@ -1804,12 +1888,12 @@
         },
         {
           "command": "vscode-db2i.getAuthorities",
-          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == receiver || viewItem == journal || viewItem == sequence || viewItem == package || viewItem == trigger || viewItem == type || viewItem == logical",
+          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == receiver || viewItem == journal || viewItem == sequence || viewItem == package || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type || viewItem == logical",
           "group": "db2workWith@5"
         },
         {
           "command": "vscode-db2i.getObjectLocks",
-          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == sequence || viewItem == package || viewItem == trigger || viewItem == type || viewItem == logical",
+          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == sequence || viewItem == package || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type || viewItem == logical",
           "group": "db2workWith@6"
         },
         {
@@ -1829,7 +1913,7 @@
         },
         {
           "command": "vscode-db2i.deleteObject",
-          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == mask || viewItem == constraint || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem == package || viewItem == trigger || viewItem == type || viewItem == logical",
+          "when": "viewItem == table || viewItem == view || viewItem == alias || viewItem == mask || viewItem == constraint || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem == package || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type || viewItem == logical",
           "group": "db2data@3"
         },
         {
