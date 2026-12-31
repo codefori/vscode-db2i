@@ -14,6 +14,7 @@ import Callable from "../../database/callable";
 import Statement from "../../database/statement";
 import { BasicSQLObject } from "../../types";
 import Types from "../types";
+import { setConstraintEnabled, showConstraintStateStatement } from "./constraint";
 import { getCopyUi } from "./copyUI";
 import { getMaterializedTableTooltip, refreshMaterializedTable, showRefreshStatement } from "./materializedTable";
 import { MTI_ACTIONS, pickMTIAction } from "./mti";
@@ -395,6 +396,19 @@ export default class SchemaBrowser {
       vscode.commands.registerCommand(`vscode-db2i.generateCreateStatement`, (object?: SQLObject) => vscode.commands.executeCommand(`vscode-db2i.generateSQL`, object)),
       vscode.commands.registerCommand(`vscode-db2i.generateEnableTrigger`, (object?: SQLObject) => this.openTriggerStateStatement(object, true)),
       vscode.commands.registerCommand(`vscode-db2i.generateDisableTrigger`, (object?: SQLObject) => this.openTriggerStateStatement(object, false)),
+
+      ...[true, false].flatMap(enabled => [
+        vscode.commands.registerCommand(`vscode-db2i.${enabled ? `enable` : `disable`}Constraint`, async (object?: SQLObject) => {
+          if (object && await setConstraintEnabled(object, enabled)) {
+            await this.refreshKeepingFilters();
+          }
+        }),
+        vscode.commands.registerCommand(`vscode-db2i.generate${enabled ? `Enable` : `Disable`}Constraint`, async (object?: SQLObject) => {
+          if (object) {
+            await showConstraintStateStatement(object, enabled);
+          }
+        })
+      ]),
 
       vscode.commands.registerCommand(`vscode-db2i.refreshMaterializedTable`, async (object?: SQLObject) => {
         if (object) {
@@ -1214,6 +1228,25 @@ class SQLObject extends vscode.TreeItem {
     if (type === `view` && item.operations) {
       // Decides which of the INSERT, UPDATE and DELETE statements can be generated
       this.contextValue = `view_${item.operations}`;
+    }
+
+    if (type === `constraint`) {
+      const states = item.enabled === undefined ? [] : [item.enabled ? `enabled` : `disabled`, item.checkPending ? `check pending` : ``];
+      this.tooltip = [
+        `${Statement.prettyName(item.name)}${states.length ? ` (${states.filter(Boolean).join(`, `)})` : ``}`,
+        item.constraintType,
+        `${Statement.prettyName(item.basedOn.schema)}.${Statement.prettyName(item.basedOn.name)}`
+      ].join(`\n`);
+
+      if (item.enabled !== undefined) {
+        // Decides which of the enable and disable actions is shown
+        this.contextValue = item.enabled ? `constraintEnabled` : `constraintDisabled`;
+        if (!item.enabled) {
+          this.iconPath = new ThemeIcon(`unlock`, new vscode.ThemeColor(`disabledForeground`));
+        } else if (item.checkPending) {
+          this.iconPath = new ThemeIcon(`lock`, new vscode.ThemeColor(`list.warningForeground`));
+        }
+      }
     }
 
     if (type === `trigger` && item.enabled !== undefined) {

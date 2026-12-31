@@ -55,8 +55,10 @@ export interface BasicSQLObject {
     schema: string;
     name: string;
   }
-  /** Only applies to triggers */
+  /** Only applies to triggers, foreign keys and check constraints */
   enabled?: boolean;
+  /** Only applies to enabled constraints: whether there are rows which might not respect it */
+  checkPending?: boolean;
   /** Only applies to views, when requested: the initials of INSERT, UPDATE and DELETE, if accepted */
   operations?: string;
 }

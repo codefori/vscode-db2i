@@ -749,6 +749,28 @@
         "icon": "$(circle-slash)"
       },
       {
+        "command": "vscode-db2i.enableConstraint",
+        "title": "Enable Constraint",
+        "category": "Db2 for i",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "vscode-db2i.disableConstraint",
+        "title": "Disable Constraint...",
+        "category": "Db2 for i",
+        "icon": "$(unlock)"
+      },
+      {
+        "command": "vscode-db2i.generateEnableConstraint",
+        "title": "Enable Constraint",
+        "category": "Db2 for i"
+      },
+      {
+        "command": "vscode-db2i.generateDisableConstraint",
+        "title": "Disable Constraint",
+        "category": "Db2 for i"
+      },
+      {
         "command": "vscode-db2i.refreshMaterializedTable",
         "title": "Refresh Materialized Table...",
         "category": "Db2 for i"
@@ -1356,6 +1378,22 @@
           "when": "never"
         },
         {
+          "command": "vscode-db2i.enableConstraint",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.disableConstraint",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateEnableConstraint",
+          "when": "never"
+        },
+        {
+          "command": "vscode-db2i.generateDisableConstraint",
+          "when": "never"
+        },
+        {
           "command": "vscode-db2i.refreshMaterializedTable",
           "when": "never"
         },
@@ -1692,6 +1730,16 @@
           "group": "3_trigger@1"
         },
         {
+          "command": "vscode-db2i.generateEnableConstraint",
+          "when": "viewItem == constraintDisabled",
+          "group": "3_constraint@1"
+        },
+        {
+          "command": "vscode-db2i.generateDisableConstraint",
+          "when": "viewItem == constraintEnabled",
+          "group": "3_constraint@1"
+        },
+        {
           "command": "vscode-db2i.generateRefreshTable",
           "when": "viewItem == tableMaterialized",
           "group": "3_refresh@1"
@@ -1981,6 +2029,26 @@
           "group": "db2@1"
         },
         {
+          "command": "vscode-db2i.enableConstraint",
+          "when": "viewItem == constraintDisabled",
+          "group": "inline"
+        },
+        {
+          "command": "vscode-db2i.enableConstraint",
+          "when": "viewItem == constraintDisabled",
+          "group": "db2@1"
+        },
+        {
+          "command": "vscode-db2i.disableConstraint",
+          "when": "viewItem == constraintEnabled",
+          "group": "inline"
+        },
+        {
+          "command": "vscode-db2i.disableConstraint",
+          "when": "viewItem == constraintEnabled",
+          "group": "db2@1"
+        },
+        {
           "command": "vscode-db2i.refreshMaterializedTable",
           "when": "viewItem == tableMaterialized",
           "group": "db2@1"
@@ -2017,7 +2085,7 @@
         },
         {
           "submenu": "generateSQLSubmenu",
-          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == alias || viewItem == mask || viewItem == constraint || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == alias || viewItem == mask || viewItem =~ /^constraint(Enabled|Disabled)?$/ || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type",
           "group": "db2@2"
         },
         {
@@ -2067,7 +2135,7 @@
         },
         {
           "command": "vscode-db2i.deleteObject",
-          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == alias || viewItem == mask || viewItem == constraint || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem == package || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type || viewItem == logical",
+          "when": "viewItem =~ /^table(Materialized)?$/ || viewItem =~ /^view(_[IUD]+)?$/ || viewItem == alias || viewItem == mask || viewItem =~ /^constraint(Enabled|Disabled)?$/ || viewItem == function || viewItem == variable || viewItem == index || viewItem == procedure || viewItem == permission || viewItem == sequence || viewItem == package || viewItem =~ /^trigger(Enabled|Disabled)?$/ || viewItem == type || viewItem == logical",
           "group": "db2data@3"
         },
         {

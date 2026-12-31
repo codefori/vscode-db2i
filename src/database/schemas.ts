@@ -3,7 +3,8 @@ import path from "path";
 import { getInstance } from "../base";
 import { JobManager } from "../config";
 import { BasicSQLObject, ResolvedSqlObject } from "../types";
-import { BasicColumnType, getFilterClause, PartStatementInfo } from "./filter";
+import { ConstraintDetails } from "./constraint";
+import { BasicColumnType,getFilterClause, PartStatementInfo } from "./filter";
 import { SequenceDetails } from "./sequence";
 import Statement from "./statement";
 import { VariableDetails } from "./variable";
@@ -28,6 +29,12 @@ const VIEW_OPERATIONS = [
   `coalesce(max(case when G.EVENT_MANIPULATION in ('DELETE', 'MULTI') then 'D' end), '')`,
   `from QSYS2.SYSTRIGGERS G where G.EVENT_OBJECT_SCHEMA = T.TABLE_SCHEMA and G.EVENT_OBJECT_TABLE = T.TABLE_NAME and G.ACTION_TIMING = 'INSTEAD'), '')`,
 ].join(` `);
+
+/**
+ * Y or N for enabled and disabled, and P for enabled but in check pending: there are rows which might not respect it.
+ * Empty when it cannot be changed: primary and unique keys, or foreign keys without their parent table.
+ */
+const CONSTRAINT_STATE = `case when CONSTRAINT_TYPE not in ('FOREIGN KEY', 'CHECK') then '' when CHECK_PENDING = 'YES' then 'P' when ENABLED = 'YES' then 'Y' when ENABLED = 'NO' then 'N' else '' end`;
 
 const typeMap = {
   'tables': [`T`, `P`, `M`],
@@ -296,7 +303,7 @@ export default class Schemas {
           filter = getFilterClause(`CONSTRAINT_NAME`, details.filter);
           selects.push(
             [
-              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, CONSTRAINT_TYPE as CONSTRAINT_TYPE, CONSTRAINT_NAME as NAME, CONSTRAINT_TEXT as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, TABLE_SCHEMA as BASE_SCHEMA, TABLE_NAME as BASE_OBJ, '' as ENABLED, '' as DML`,
+              `select '${type}' as OBJ_TYPE, '' as TABLE_TYPE, CONSTRAINT_TYPE as CONSTRAINT_TYPE, CONSTRAINT_NAME as NAME, CONSTRAINT_TEXT as TEXT, '' as SYS_NAME, '' as SYS_SCHEMA, '' as SPECNAME, TABLE_SCHEMA as BASE_SCHEMA, TABLE_NAME as BASE_OBJ, ${CONSTRAINT_STATE} as ENABLED, '' as DML`,
               `from QSYS2.SYSCST`,
               `where CONSTRAINT_SCHEMA = ? ${filter.clause}`,
             ].join(` `)
@@ -487,7 +494,8 @@ export default class Schemas {
         schema: object.BASE_SCHEMA || undefined,
         name: object.BASE_OBJ || undefined,
       },
-      enabled: object.ENABLED ? object.ENABLED === `Y` : undefined,
+      enabled: object.ENABLED ? [`Y`, `P`].includes(object.ENABLED) : undefined,
+      checkPending: object.ENABLED === `P`,
       operations: object.DML ? [`I`, `U`, `D`].filter(operation => object.DML.includes(operation)).join(``) : undefined,
     }));
   }
@@ -578,6 +586,20 @@ export default class Schemas {
 
   static async setTriggerEnabled(schema: string, name: string, enabled: boolean): Promise<void> {
     await getInstance().getContent().runSQL(this.getTriggerStateStatement(schema, name, enabled));
+  }
+
+  static async getConstraintDetails(schema: string, name: string): Promise<ConstraintDetails | undefined> {
+    const [row] = await JobManager.runSQL<any>(
+      `select SYSTEM_TABLE_SCHEMA, SYSTEM_TABLE_NAME, CHECK_PENDING from QSYS2.SYSCST where CONSTRAINT_SCHEMA = ? and CONSTRAINT_NAME = ?`,
+      { parameters: [schema, name] }
+    );
+
+    return row ? {
+      name,
+      systemTableSchema: row.SYSTEM_TABLE_SCHEMA.trim(),
+      systemTableName: row.SYSTEM_TABLE_NAME.trim(),
+      checkPending: row.CHECK_PENDING === `YES`,
+    } : undefined;
   }
 
   /** Only reads the catalog, so no value of the sequence is used */
