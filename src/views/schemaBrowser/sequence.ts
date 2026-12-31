@@ -199,7 +199,8 @@ export async function changeCache(target: SequenceTarget): Promise<boolean> {
   }
 }
 
-async function openStatement(statement: string) {
+/** Opens a new SQL editor with the statement. It is not executed. */
+export async function openStatement(statement: string) {
   const textDoc = await vscode.workspace.openTextDocument({ language: `sql`, content: `${statement};` });
   await vscode.window.showTextDocument(textDoc);
 }

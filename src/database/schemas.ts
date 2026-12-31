@@ -6,6 +6,7 @@ import { BasicSQLObject, ResolvedSqlObject } from "../types";
 import { BasicColumnType, getFilterClause, PartStatementInfo } from "./filter";
 import { SequenceDetails } from "./sequence";
 import Statement from "./statement";
+import { VariableDetails } from "./variable";
 
 export type SQLType = "schemas" | "tables" | "views" | "aliases" | "masks" | "constraints" | "functions" | "variables" | "indexes" | "procedures" | "receivers" | "journals" | "permissions" | "sequences" | "packages" | "triggers" | "types" | "logicals";
 /** `viewOperations` also finds out which views accept INSERT, UPDATE and DELETE, which takes additional lookups */
@@ -596,6 +597,26 @@ export default class Schemas {
       cycle: row.CYCLES === `YES`,
       cache: Number(row.CACHE_SIZE),
       lastReserved: row.LAST_RESERVED ?? undefined,
+    } : undefined;
+  }
+
+  /** Only reads the catalog, so the default of the variable is not evaluated */
+  static async getVariableDetails(schema: string, name: string): Promise<VariableDetails | undefined> {
+    const [row] = await JobManager.runSQL<any>([
+      `select DATA_TYPE, "LENGTH" as TYPE_LENGTH, NUMERIC_SCALE, DATETIME_PRECISION, READONLY,`,
+      `USER_DEFINED_TYPE_SCHEMA as UDT_SCHEMA, USER_DEFINED_TYPE_NAME as UDT_NAME,`,
+      `cast("DEFAULT" as varchar(4000)) as DEFAULT_EXPRESSION`,
+      `from QSYS2.SYSVARIABLES where VARIABLE_SCHEMA = ? and VARIABLE_NAME = ?`,
+    ].join(` `), { parameters: [schema, name] });
+
+    return row ? {
+      dataType: row.DATA_TYPE,
+      length: Number(row.TYPE_LENGTH),
+      scale: row.NUMERIC_SCALE ?? undefined,
+      timestampPrecision: row.DATETIME_PRECISION ?? undefined,
+      distinctType: row.UDT_NAME ? `${Statement.delimName(row.UDT_SCHEMA)}.${Statement.delimName(row.UDT_NAME)}` : undefined,
+      defaultExpression: row.DEFAULT_EXPRESSION?.trim() || undefined,
+      readOnly: row.READONLY === `S`,
     } : undefined;
   }
 

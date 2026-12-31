@@ -19,6 +19,7 @@ import { getMaterializedTableTooltip, refreshMaterializedTable, showRefreshState
 import { MTI_ACTIONS, pickMTIAction } from "./mti";
 import { ADVISED_INDEX_ACTIONS, pickAdvisedIndexAction } from "./advisedIndexes";
 import { alignToColumn, changeCache, changeNextValue, getSequenceTooltip, SequenceTarget, showRestartStatement, showValueStatement } from "./sequence";
+import { changeVariableValue, getVariableTooltip, showGetVariableStatement, showSetVariableStatement } from "./variable";
 import { runDataTableRowAction } from "../html/dataTable";
 import { getAuthoritiesStatement, getIndexesStatement, getMTIStatement, getObjectLocksStatement, getRecordLocksStatement, getRelatedObjects, getRoutineCallStatement, RoutineInvocation } from "./statements";
 
@@ -42,7 +43,7 @@ const itemIcons = new Map(Object.entries({
   "package": `package`
 }));
 
-/** How long the tooltips of sequences and materialized query tables are kept, in milliseconds */
+/** How long the tooltips of sequences, variables and materialized query tables are kept, in milliseconds */
 const TOOLTIP_EXPIRATION = 10000;
 
 /** From the tree: what was right-clicked. From the Command Palette: asked for, defaulting to *ALL. */
@@ -432,6 +433,25 @@ export default class SchemaBrowser {
       vscode.commands.registerCommand(`vscode-db2i.generateRestartSequence`, async (object?: SQLObject) => {
         if (object) {
           await showRestartStatement(object);
+        }
+      }),
+
+      vscode.commands.registerCommand(`vscode-db2i.changeVariableValue`, async (object?: SQLObject) => {
+        if (object && await changeVariableValue(object)) {
+          // Only its tooltip is different
+          this.refresh(object);
+        }
+      }),
+
+      vscode.commands.registerCommand(`vscode-db2i.generateGetVariable`, async (object?: SQLObject) => {
+        if (object) {
+          await showGetVariableStatement(object);
+        }
+      }),
+
+      vscode.commands.registerCommand(`vscode-db2i.generateSetVariable`, async (object?: SQLObject) => {
+        if (object) {
+          await showSetVariableStatement(object);
         }
       }),
 
@@ -1019,6 +1039,9 @@ export default class SchemaBrowser {
   private async getLiveTooltip(object: SQLObject): Promise<string | undefined> {
     if (object.type === `sequence`) {
       return getSequenceTooltip(object);
+    }
+    if (object.type === `variable`) {
+      return getVariableTooltip(object);
     }
     if (object.type === `table` && object.tableType === `M`) {
       return getMaterializedTableTooltip({ schema: object.schema, table: object.name });
